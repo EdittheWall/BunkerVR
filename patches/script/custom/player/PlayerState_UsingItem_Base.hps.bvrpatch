@@ -1,8 +1,10 @@
 BunkerVR patch 1
 file script/custom/player/PlayerState_UsingItem_Base.hps
 from 62990e324e8e186bdac18c9701c3270290e017aafea9daac7e7d3235896cb37b 33756
-to 543139147b936a2be3028de65a22061a013aa54963f8d0b6f46c5535b8e74200 36598
-=74
+to c0a6b78d70e32ef1d07e926e175c26d5dab866c6a6b1fdbf050084dba2c6c065 37171
+=8
++#include "custom/helpers/helper_bunkervr_items.hps" // BunkerVR: which items are fitted by hand (BunkerVR_HasFit)
+=66
 -1
 +		mlUseItemMode = (cVR_Running() ? 0 : cLux_GetUserConfig().GetInt("Accessibility", "UseItemMode", 0)); // BunkerVR: Hold while VR runs (the mod holds the game's buttons as long as a hand does)
 =65
@@ -45,7 +47,12 @@ to 543139147b936a2be3028de65a22061a013aa54963f8d0b6f46c5535b8e74200 36598
 +		// its lock, a fuse in its box: VRUpdateFit in PlayerBodyHandler.hps) is
 +		// used by its fit, by turning it. The game's use button does nothing
 +		// meanwhile, or the grip pressed to twist a fuse would use it at once.
-+		if (cVR_Active() && cScript_GetGlobalVarInt("BunkerVR_FitIn") == 1) return;
++		// Nor before it is in: such an item (BunkerVR_HasFit) is used only by its
++		// fit in the headset, or a squeeze as it is brought up to the lock would
++		// use it the game's way: the door unlocked with no key left in the lock,
++		// or the game's own scene of the body screwing the fuse in. The same for
++		// the lockdown wheel, put on its shaft by hand (BunkerVR_UsedByHandOnly).
++		if (cVR_Active() && (cScript_GetGlobalVarInt("BunkerVR_FitIn") == 1 || BunkerVR_UsedByHandOnly(Item_GetHeldType(eItemHandlerHand_Right)))) return;
 +		
 =68
 -1

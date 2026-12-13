@@ -11,6 +11,7 @@
 #include "licence.h"
 #endif
 #include "log.h"
+#include "resolution.h"
 #include "scene.h"
 #include "scriptfuncs.h"
 #include "settings.h"
@@ -47,6 +48,8 @@ static DWORD WINAPI SetupThread(LPVOID)
 
     if (!InstallSceneHook())
         Log("ERROR: could not install the scene hook. Drawing times will not be logged and stereo in one frame is not available.");
+
+    ResolutionInstall(); // the eyes at the headset's own resolution; writes its own line to the log
 
     SightInstall(); // the creatures see the player at the real head's height; writes its own line to the log
     return 0;

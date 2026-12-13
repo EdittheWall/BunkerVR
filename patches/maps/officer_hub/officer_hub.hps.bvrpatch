@@ -1,7 +1,7 @@
 BunkerVR patch 1
 file maps/officer_hub/officer_hub.hps
 from 5e7be52b7543ea7bebbd2ca7147790a05d0d2734ddc42b2bfd33e2daf479e521 136905
-to cb498d307189d7fd08ab45dddae2a25b7ed5c1abab8c26f36e8e086661284264 144736
+to ef171ca6eafacb211a2d37b8dc836b035ecc06b4598ba6e600426c82756b4746 145443
 =19
 +#include "custom/helpers/helper_bunkervr_finale.hps" // BunkerVR: the finale by hand
 =173
@@ -64,7 +64,27 @@ to cb498d307189d7fd08ab45dddae2a25b7ed5c1abab8c26f36e8e086661284264 144736
 =1838
 -1
 +				Prop_RemoveAttachedProp("Note_AutopsyOfReynard", asEntity);
-=669
+=555
+-1
++		{
++			// BunkerVR: in the headset no scene: the hand has put the wheel onto its shaft (PlayerBodyHandler.hps
++			// VRUpdateWheelSeat), and it stands there at once, with the wheel's own clunk; then it is turned by hand.
++			if (cVR_Active())
++			{
++				Map_AddTimer("Timer_VRWheelOn", 0.05f, "OnTimer_VRWheelOn");
++				InGameMap_SetObjectiveCompleted("Obj_EmergencyLockdown");
++				return false;
++			}
++
+=22
++
++		// BunkerVR: the wheel put on by hand in the headset: what the scene's end does, at once.
++		void OnTimer_VRWheelOn(const tString &in asTimer)
++		{
++			OnTimer_DetachWheel(asTimer);
++			Sound_CreateAtEntity("Sound_VRWheelOn", "level_entity_shared/wheels/path_lock_wheel/stop", "Lockdown_Wheel");
++		}
+=91
 +		// BunkerVR: the finale by hand in the headset (helper_bunkervr_finale.hps; the hands' side is
 +		// PlayerBodyHandler.hps VRUpdateFinale): what is done of it (glBunkerVR_Finale... bits), saved with the level.
 +		int mlVRFinale = 0;

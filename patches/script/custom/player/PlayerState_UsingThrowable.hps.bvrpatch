@@ -1,7 +1,7 @@
 BunkerVR patch 1
 file script/custom/player/PlayerState_UsingThrowable.hps
 from d2295316736421adc88c911a2e75eb8bf833f2fc6eaf6b4b590968cea1d8d717 10737
-to 8c3b7fa258d99296f93ad3417f83cf8ba1a86be16bf08652f2df17ea06220d29 21307
+to 954c1d45d63a928e1c6d5115b32f0473bbf8dbf16f86775e97f5ba72bf555232 22298
 =9
 +#include "custom/helpers/helper_bunkervr_items.hps"
 +#include "custom/helpers/helper_bunkervr.hps" // BunkerVR: BunkerVR_ThrowPlace
@@ -138,6 +138,12 @@ to 8c3b7fa258d99296f93ad3417f83cf8ba1a86be16bf08652f2df17ea06220d29 21307
 +		{
 +			pThrownProp.SetVarBool("IsGasGrenade", true);
 +		}
++		// (A grenade thrown by hand has had its pin pulled by the other hand: the thrown one's model shows none either,
++		// as the held one's did not. The gas grenade's thrown model still has its pin; the frag grenade's has none.)
++		if (abPutDown == false && (mBaseObj.GetId() == ePlayerState_Custom_UsingGrenade || mBaseObj.GetId() == ePlayerState_Custom_UsingGasGrenade))
++		{
++			VRHidePin(pThrownProp);
++		}
 +		if (mBaseObj.GetId() == ePlayerState_Custom_UsingGrenade)
 +		{
 +			Player_AddAimAssistTarget(pThrownProp.GetID());
@@ -172,6 +178,12 @@ to 8c3b7fa258d99296f93ad3417f83cf8ba1a86be16bf08652f2df17ea06220d29 21307
 +			// no petrol bomb.)
 +			if (mBaseObj.GetId() == ePlayerState_Custom_UsingMolotovCocktail && bVRUnlitMolotov == false)
 +				GameStats_IncreaseEntryAmount(eHeroStats_PetrolBombsThrown);
++			// (And the grenades, as their own throws count them: ThrowProp in PlayerState_UsingGrenade.hps and
++			// PlayerState_UsingGasGrenade.hps.)
++			if (mBaseObj.GetId() == ePlayerState_Custom_UsingGrenade)
++				GameStats_IncreaseEntryAmount(eHeroStats_GrenadesThrown);
++			if (mBaseObj.GetId() == ePlayerState_Custom_UsingGasGrenade)
++				GameStats_IncreaseEntryAmount(eHeroStats_GasGrenadesThrown);
 +			if (bVRUnlitMolotov)
 +				Log("BunkerVR: FIRE: the molotov was thrown unlit: it breaks into spilt fuel, not burning (" + pThrownProp.GetName() + ")\n");
 +		}
@@ -221,20 +233,24 @@ to 8c3b7fa258d99296f93ad3417f83cf8ba1a86be16bf08652f2df17ea06220d29 21307
 +		if (pMap is null) return;
 +		cLuxProp@ pProp = cLux_ToProp(pMap.GetEntityByName(Item_GetHeldEntity(eItemHandlerHand_Right)));
 +		if (pProp is null) return;
-+		
-+		cMeshEntity@ pMesh = pProp.GetMeshEntity();
-+		if (pMesh !is null)
-+		{
-+			for (int i = 0; i < pMesh.GetSubMeshEntityNum(); ++i)
-+			{
-+				cSubMeshEntity@ pSub = pMesh.GetSubMeshEntity(i);
-+				if (pSub is null) continue;
-+				if (cString_GetFirstStringPos(cString_ToLowerCase(pSub.GetName()), "pin") >= 0)
-+					pSub.SetVisible(false);
-+			}
-+		}
-+		
++
++		VRHidePin(pProp);
++
 +		Sound_PlayGui("weapons/throwables/grenade/pull_pin", 1.f, eSoundEntryType_GuiWorld);
++	}
++
++	// BunkerVR: every part of a grenade's model with "pin" in its name hidden (the pin and its ring).
++	void VRHidePin(cLuxProp@ apProp)
++	{
++		cMeshEntity@ pMesh = apProp !is null ? apProp.GetMeshEntity() : null;
++		if (pMesh is null) return;
++		for (int i = 0; i < pMesh.GetSubMeshEntityNum(); ++i)
++		{
++			cSubMeshEntity@ pSub = pMesh.GetSubMeshEntity(i);
++			if (pSub is null) continue;
++			if (cString_GetFirstStringPos(cString_ToLowerCase(pSub.GetName()), "pin") >= 0)
++				pSub.SetVisible(false);
++		}
 +	}
 +	
 +	//------------------------------------------------------------

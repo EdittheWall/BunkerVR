@@ -670,7 +670,7 @@ static const Category kCategories[] = {
     { "Tools, keys and parts", { 17, 16, 32, 27, 28, 30, 31 }, 7 },
     { "Other things", { 18, 13, 29, 21, 8, 9 }, 6 },
     { "Hands at work", { kSlotGunSupport, kSlotBullet, kSlotCord, kSlotDoor, kSlotLoose, kSlotBandageRoll, kSlotDogtag, kSlotShotgunPump,
-                         kSlotMedkitBottle, kSlotMedkitRoll }, 10 },
+                         kSlotMedkitBottle, kSlotMedkitRoll, kSlotGrenadeRing }, 11 },
 };
 
 static bool Matches(int slot)

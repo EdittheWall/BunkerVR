@@ -1,7 +1,7 @@
 BunkerVR patch 1
 file config/lang_main/english.lang
 from 47ecb80fa1d8f70fa4db45ae789893456ef97ce907b4f2f56bf08ab1eb6f095a 94528
-to dd923dd08d7d776eaa7e961bf7b5a07d5d8e6037626f9f61f87e31df57e82a83 94080
+to 207ce8bbd4e459bedf05dfe9b1d5d74a24818007ff63bdfd1ac81f84568a570c 94087
 =13
 -29
 +    <Entry Name="HintLookAround">Turn your head to look around, and use the right stick to turn.[br]Hold Y on the left controller (B on Valve Index) to re-center your view.</Entry>
@@ -50,7 +50,7 @@ to dd923dd08d7d776eaa7e961bf7b5a07d5d8e6037626f9f61f87e31df57e82a83 94080
 +    <Entry Name="HintLoadBullets_Toggle">With the cylinder open, take a bullet from the pouch on your left hip and push it into an empty chamber.[br]Tip the gun upward to drop out spent shells.</Entry>
 =1
 -3
-+    <Entry Name="HintPickedUpCraftable">You picked up an item that can be used for crafting.[br]Find the other piece of cloth, then press B to open your inventory.[br]Point at one piece, hold Grip and drag it onto the other to make a bandage.</Entry>
++    <Entry Name="HintPickedUpCraftable">You picked up an item that can be used for crafting.[br]Find the other piece of cloth, then press B to open your inventory.[br]Point at one piece, hold the trigger and drag it onto the other to make a bandage.</Entry>
 +    <Entry Name="HintPickedUpCraftableAlt">You picked up an item that can be used for crafting.[br]Press B to open your inventory.</Entry>
 +    <Entry Name="HintCheckHealth">The blood on your hands shows how badly you are hurt. You can also hold B to check your injuries.</Entry>
 =3

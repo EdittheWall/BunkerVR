@@ -1479,9 +1479,9 @@ static bool AnswerScriptQuestion(void* camera)
         return true;
     }
 
-    // roll 7017: "was the last press in a menu made with a grip button?"
-    // -> (12345, 1 or 0, 0). The inventory asks, so that letting go of the
-    // grip only ends a drag and never uses the thing. Does not count as "the
+    // roll 7017: "was the last press in a menu held long enough to only drag?"
+    // -> (12345, 1 or 0, 0). The inventory asks, so that letting go of a held
+    // trigger only ends a drag and never uses the thing. Does not count as "the
     // game is being played".
     if (question >= 7016.5f && question < 7017.5f)
     {
@@ -1490,7 +1490,7 @@ static bool AnswerScriptQuestion(void* camera)
         *roll = question;
         float* world = (float*)((char*)camera + kCameraWorldMatrix);
         world[3] = 12345.0f;
-        world[7] = VrMenuPressWasGrip() ? 1.0f : 0.0f;
+        world[7] = VrMenuPressOnlyDrags() ? 1.0f : 0.0f;
         world[11] = 0.0f;
         return true;
     }
@@ -1963,7 +1963,7 @@ static bool AnswerScriptQuestion(void* camera)
 // long answering them takes; and how long some of the mod's script work takes:
 // a script marks the start of a piece of work with roll 7070 + 2 x its number
 // and the end with 7071 + 2 x its number (see VRTimeMark in the scripts).
-static const int kScriptSections = 45;
+static const int kScriptSections = 60;
 // Only the first five can also arrive as a camera roll (7070 to 7079): rolls 7080 and up are questions,
 // the Feel page's numbers and more. The rest arrive through cVR_TimeMark only.
 static const int kScriptSectionsByRoll = 5;
@@ -1988,10 +1988,16 @@ static const char* const kScriptSectionNames[kScriptSections] = {
     "pulls", "ducking", "the gun's commands", "waiting to put away",
     // Inside two of those: the room in front of the interface's pieces, in "the gun's news"; the pull's look for a
     // thing, in "pulls" (codes 7156 to 7159).
-    "the interface's room", "pulls: looking for a thing" };
+    "the interface's room", "pulls: looking for a thing",
+    // The items' own work by part (PlayerBodyHandler.hps Update, each once a frame; codes 7160 to 7189): together
+    // about "body: the items' own work".
+    "the lighters", "the blood on the hands", "the flames", "the fuel can in both hands", "pouring fuel", "the fuel tap",
+    "the finale", "fuel thrown from the can", "the flare and the grenade's pin", "the wrench", "the bolt cutters", "a cut padlock falling",
+    "the gas mask", "the pocket watch", "an item put into what it is used on" };
 static const int kFirstArmBoneSection = 18;  // each group from here on gets a log line of its own
 static const int kFirstTouchSection = 22;
 static const int kFirstBodyPartSection = 29;
+static const int kFirstItemSection = 45;
 static double g_questionMs = 0;
 static unsigned long long g_questions = 0;
 static double g_sectionStartMs[kScriptSections] = {};
@@ -2066,7 +2072,18 @@ void CameraLogScriptTimings(unsigned long long frames)
     // The body script's update by part.
     length = snprintf(text, sizeof(text), "SCRIPTS, the body's update by part, per frame on average:");
     partsShown = 0;
-    for (int i = kFirstBodyPartSection; i < kScriptSections && length > 0 && length < (int)sizeof(text); ++i)
+    for (int i = kFirstBodyPartSection; i < kFirstItemSection && length > 0 && length < (int)sizeof(text); ++i)
+    {
+        if (g_sectionCount[i] == 0) continue;
+        length += snprintf(text + length, sizeof(text) - length, "%s %s %.3f ms (%.1f times)", partsShown > 0 ? " |" : "",
+                           kScriptSectionNames[i], g_sectionMs[i] / (double)frames, (double)g_sectionCount[i] / (double)frames);
+        ++partsShown;
+    }
+    if (partsShown > 0) Log("%s.", text);
+    // The items' own work by part.
+    length = snprintf(text, sizeof(text), "SCRIPTS, the items' own work by part, per frame on average:");
+    partsShown = 0;
+    for (int i = kFirstItemSection; i < kScriptSections && length > 0 && length < (int)sizeof(text); ++i)
     {
         if (g_sectionCount[i] == 0) continue;
         length += snprintf(text + length, sizeof(text) - length, "%s %s %.3f ms (%.1f times)", partsShown > 0 ? " |" : "",

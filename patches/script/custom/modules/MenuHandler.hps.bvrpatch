@@ -1,7 +1,7 @@
 BunkerVR patch 1
 file script/custom/modules/MenuHandler.hps
 from bb2962b3e05ecb0e7bac7d0b8a37e96adcbbb1b2e33ed0eab9ca55307e270619 424823
-to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
+to 157ad5f18e35182659897d73ba553f630aa64a89c842ad403c34b9c61697809c 487888
 =47
 +	eMainMenuButtonID_VR, // BunkerVR
 =50
@@ -13,7 +13,13 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +	eMainMenuGroup_VR_System,
 =615
 +bool gbVRGrabTestStarted = false; // BunkerVR: has a test map's menu already started its game? (see VRGrabTestAutoStart)
-=325
+=311
+-1
++		msSelectedInputMouseButton = cVR_Running() ? "Keybind" : "MouseSens"; // BunkerVR: the first row shown (VRHidesRow)
+=11
+-1
++		msSelectedAccessibilityGameButton = cVR_Running() ? "ReducedEnemyPerception" : "AimAssist"; // BunkerVR: the first row shown (VRHidesRow)
+=1
 +		msSelectedVRButton = "VR_Playing"; // BunkerVR
 +		msSelectedVRHubButton = "VR_Player"; // BunkerVR
 =3
@@ -240,7 +246,13 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +		{
 +			tString sItem = cVR_JumpText(10 + i);
 +			if(sItem == "") break;
-+			if(ItemType_GetCountInInventory(sItem) == 0) Item_AddToInventory(sItem);
++			if(sItem == "Notes" || sItem == "Photos") // (two words that are no item: every note or every photo in the journal)
++			{
++				if(sItem == "Notes") Sketchbook_CollectAllNotes();
++				else Sketchbook_AddAllPhotos();
++				cVR_Say("jump: every one of the " + sItem + " put in the journal");
++			}
++			else if(ItemType_GetCountInInventory(sItem) == 0) Item_AddToInventory(sItem);
 +		}
 +		// A jump starts clean: the dream's smoke, left on by a jump out of a dream scene, would
 +		// show in the levels after it, and a hurt player would be stopped by a hint card.
@@ -271,6 +283,23 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +		if(pMap is null || pMap.GetName() != "main_menu") return;
 +		cConfigFile@ pConfig = cLux_GetUserConfig();
 +		if(pConfig is null || cVR_RecommendedGraphicsOnce() == false) return;
++		tString sChanged = VRLowerGraphics(pConfig);
++		if(sChanged == "")
++		{
++			Log("BunkerVR: the recommended graphics for the headset, this once: all already as light (nothing changed)\n");
++			return;
++		}
++		if(cLux_GetSaveConfigAtExit()) pConfig.Save();
++		bool bRestart = VRApplyUserConfig();
++		Log("BunkerVR: the game's graphics set to the recommended ones for the headset, this once:" + sChanged +
++			(bRestart ? " (the game applies some at its next start)" : "") + "\n");
++	}
++
++	// BunkerVR: the game's graphics settings lowered to the mod's recommended ones for VR (see VRRecommendedGraphics),
++	// none raised; returns what changed ("" when nothing did). Also run after the game's own Auto Detect while VR is
++	// on (AutoDetectSettings, which the game runs by itself at its first start): its presets would raise them again.
++	tString VRLowerGraphics(cConfigFile@ pConfig)
++	{
 +		tString sChanged = "";
 +		if(pConfig.GetBool("Graphics", "SSAOActive", true))
 +		{
@@ -309,15 +338,237 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +			pConfig.SetBool("Graphics", "FilmGrainActive", false);
 +			sChanged += " film grain off;";
 +		}
-+		if(sChanged == "")
++		return sChanged;
++	}
++
++	// BunkerVR: the game's own settings that collide with VR or do nothing there, left out of its Options while VR
++	// is on. The player's saved values are never changed, so flat play keeps them; while VR is on the scripts read
++	// the value that is safe in VR instead (aim assist none, weapon sway on, camera motion not reduced, the default
++	// crosshair, the input modes as Hold), VRApplyUserConfig and VRKeepSettingsSafe keep film grain and dynamic
++	// resolution off, and the mod keeps the monitor's sync off while the headset is on. Left out:
++	// - Game: Simple Interaction Icons and Hide Crosshair (no crosshair while a hand points); Vibration on the New
++	//   Game page (the VR menu's Controller Vibration is the one the controllers use); Hints and Game Pausing Hints,
++	//   on the New Game page too (in VR they are on the VR menu's Accessibility page with its other hints:
++	//   VRGameSettingRow, the same saved settings).
++	// - Controls: the mouse's and the gamepad's rows and Vibration; Keybindings stays.
++	// - Display: Dynamic Resolution, V-Sync, Framerate and Smooth Framerate (in levels the game's update rate follows
++	//   the headset's), Horizontal FOV (the headset sets the field of view).
++	// - Graphics: Auto Detect (its presets raise the lighter VR graphics again), Film Grain (its noise differs
++	//   between the eyes).
++	// - Accessibility: Reduced Camera Motion (the VR menu's comfort settings do its job; on, it also stops the shakes
++	//   the mod turns into a buzz), Video Distortion Effects (off in VR already), the input modes' page; on its
++	//   Gameplay page Aim Assist (it turns the body and the view toward targets) and Weapon Sway.
++	// A page drops these names from its row list (VRLeaveOutRows) and skips their blocks: a left-out row steps the
++	// row counter back one and the block's own ++ gives the place back, so the rows below move up, the row numbers
++	// stay in step with the list, and a page whose last row is left out still ends on its last shown row.
++	bool VRHidesRow(const tString &in asRow)
++	{
++		if(cVR_Running() == false) return false;
++		return asRow == "CrosshairSimple" || asRow == "HideCrosshair" || asRow == "PadVibration" ||
++			asRow == "ShowHints" || asRow == "GamePausingHints" ||
++			asRow == "MouseSens" || asRow == "InvertMouseY" || asRow == "SmoothMouse" ||
++			asRow == "GamepadSens" || asRow == "InvertGamepadY" || asRow == "GamepadMapping" ||
++			asRow == "DynamicResolution" || asRow == "VSync" || asRow == "UpdateRate" || asRow == "AllowSlowdowns" || asRow == "FOV" ||
++			asRow == "AutoDetect" || asRow == "FilmGrain" ||
++			asRow == "ReduceCameraMotion" || asRow == "ScreenDisortion" || asRow == "AccessibilityInput" ||
++			asRow == "AimAssist" || asRow == "WeaponSway";
++	}
++
++	void VRLeaveOutRows(array<tString> &inout avRows)
++	{
++		for(int i = int(avRows.length()) - 1; i >= 0; --i)
 +		{
-+			Log("BunkerVR: the recommended graphics for the headset, this once: all already as light (nothing changed)\n");
++			if(VRHidesRow(avRows[i])) avRows.removeAt(uint(i));
++		}
++		if(mbVROptionsTourRowsWanted) // (the Options tour's log: see VROptionsTour)
++		{
++			mbVROptionsTourRowsWanted = false;
++			tString sRows = "";
++			for(uint i = 0; i < avRows.length(); ++i) sRows += (i > 0 ? ", " : "") + avRows[i];
++			VRTourSay("rows " + sRows + "\n");
++		}
++	}
++
++	// BunkerVR: the game's settings applied (cLux_ApplyUserConfig, which reads them all again from the settings in
++	// memory and applies them), with film grain and dynamic resolution read as off while VR is on: film grain's noise
++	// differs between the eyes, and dynamic resolution could draw the two eyes at different sizes. The player's own
++	// values are put back straight after, unsaved (the settings are saved before an apply), so flat play keeps them.
++	bool VRApplyUserConfig()
++	{
++		cConfigFile@ pConfig = cLux_GetUserConfig();
++		bool bGrain = cVR_Running() && pConfig !is null && pConfig.GetBool("Graphics", "FilmGrainActive", true);
++		bool bDynamic = cVR_Running() && pConfig !is null && pConfig.GetBool("Screen", "DynamicResolution", false);
++		if(bGrain) pConfig.SetBool("Graphics", "FilmGrainActive", false);
++		if(bDynamic) pConfig.SetBool("Screen", "DynamicResolution", false);
++		bool bRestart = cLux_ApplyUserConfig();
++		if(bGrain) pConfig.SetBool("Graphics", "FilmGrainActive", true);
++		if(bDynamic) pConfig.SetBool("Screen", "DynamicResolution", true);
++		return bRestart;
++	}
++
++	// BunkerVR: while VR is on, film grain kept off on the game's picture, and once in the main menu the settings
++	// applied the VR way (VRApplyUserConfig) when the saved ones have film grain or dynamic resolution on: the engine
++	// applies the saved settings at its start, before any script runs.
++	[nosave] bool mbVRSettingsAppliedOnce = false;
++	[nosave] int mlVRFilmGrainNotes = 0;
++	void VRKeepSettingsSafe()
++	{
++		// The engine makes its pictures at the size the headset needs (or at the game's own again) when the settings are
++		// applied: once, while a menu is up (the main menu at the start), as the Options' Apply does.
++		if(mbMenuActive && cVR_PictureSizeApply())
++		{
++			VRApplyUserConfig();
++			Log("BunkerVR: the game's settings applied for the headset's picture size\n");
++		}
++		if(cVR_Running() == false) return;
++		cViewport@ pViewport = cLux_GetViewport();
++		cPostEffect_ToneMapping@ pToneMapping = pViewport !is null ? pViewport.GetToneMappingEffect() : null;
++		if(pToneMapping !is null && pToneMapping.GetFilmGrainActive())
++		{
++			pToneMapping.SetFilmGrainActive(false);
++			if(mlVRFilmGrainNotes < 5)
++			{
++				mlVRFilmGrainNotes++;
++				Log("BunkerVR: film grain switched off on the game's picture (VR is on)\n");
++			}
++		}
++		if(mbVRSettingsAppliedOnce || mbMenuActive == false || cVR_Active() == false) return; // (as VRRecommendedGraphics)
++		cLuxMap@ pMap = cLux_GetCurrentMap();
++		cConfigFile@ pConfig = cLux_GetUserConfig();
++		if(pMap is null || pMap.GetName() != "main_menu" || pConfig is null) return;
++		mbVRSettingsAppliedOnce = true;
++		bool bGrain = pConfig.GetBool("Graphics", "FilmGrainActive", true);
++		bool bDynamic = pConfig.GetBool("Screen", "DynamicResolution", false);
++		if(bGrain == false && bDynamic == false) return;
++		VRApplyUserConfig();
++		Log("BunkerVR: the game's settings applied with" + (bGrain ? " film grain" : "") + (bGrain && bDynamic ? " and" : "") +
++			(bDynamic ? " dynamic resolution" : "") + " off while VR is on (the saved settings keep the player's)\n");
++	}
++
++	// BunkerVR: a tour of the game's Options pages for the mod's tests (script command 115 sets the global variable
++	// "BunkerVR_OptionsTour" to 1): the game paused as its menu button pauses it, each Options page drawn in turn for
++	// 1.5 s with "options tour:" lines in hpl.log and the mod's log (the page, then the rows it shows); then the
++	// settings applied as a page's Back applies them, once with film grain and dynamic resolution on in memory (never
++	// saved, put back after) to show VRApplyUserConfig keeps them off and gives the values back; then film grain
++	// switched on on the picture (VRKeepSettingsSafe switches it off) and V-Sync switched on through the game's own
++	// setter (the mod switches it off within a second); and the game unpaused at the end. Only in a level, where the
++	// pause menu can open.
++	void VRTourSay(const tString &in asLine)
++	{
++		Log("BunkerVR: options tour: " + asLine);
++		cVR_Say("options tour: " + cString_Sub(asLine, 0, asLine.length() - 1)); // (without the line's end)
++	}
++	[nosave] int mlVROptionsTourStep = -1;
++	[nosave] float mfVROptionsTourWait = 0.0f;
++	[nosave] bool mbVROptionsTourRowsWanted = false;
++	[nosave] int mlVROptionsTourPress = 0; // (a left or right press the tour puts into the menu's input once: -1 or 1)
++	void VROptionsTour(float afTimeStep)
++	{
++		if(mlVROptionsTourStep < 0)
++		{
++			if(cScript_GetGlobalVarInt("BunkerVR_OptionsTour") != 1) return;
++			cScript_SetGlobalVarInt("BunkerVR_OptionsTour", 0);
++			cLuxMap@ pMap = cLux_GetCurrentMap();
++			if(pMap is null || pMap.GetName() == "main_menu" || LoadScreen_IsVisible() || mbPauseMenuEnabled == false)
++			{
++				VRTourSay("not here (only in a level, with the pause menu allowed)\n");
++				return;
++			}
++			if(mbMenuActive == false)
++			{
++				mbMainMenuActive = false;
++				mfTransitionAlpha = 1.f;
++				SetMenuActive(true);
++				mbPauseSoundDelay = true;
++				if (mlBlurID == -1) mlBlurID = Effect_Blur_Start(1,0);
++			}
++			mlVROptionsTourStep = 0;
++			mfVROptionsTourWait = 1.0f;
++			VRTourSay("started\n");
 +			return;
 +		}
-+		if(cLux_GetSaveConfigAtExit()) pConfig.Save();
-+		bool bRestart = cLux_ApplyUserConfig();
-+		Log("BunkerVR: the game's graphics set to the recommended ones for the headset, this once:" + sChanged +
-+			(bRestart ? " (the game applies some at its next start)" : "") + "\n");
++		mfVROptionsTourWait -= afTimeStep;
++		if(mfVROptionsTourWait > 0.0f) return;
++		array<int> vPages = { int(eMainMenuGroup_Options), int(eMainMenuGroup_Options_Game), int(eMainMenuGroup_Options_Controls),
++			int(eMainMenuGroup_Options_Display), int(eMainMenuGroup_Options_Graphics), int(eMainMenuGroup_Options_Audio),
++			int(eMainMenuGroup_Options_Accessibility), int(eMainMenuGroup_Options_Accessibility_Game), int(eMainMenuGroup_Options_NewGame_Gameplay),
++			int(eMainMenuGroup_VR_Access) };
++		array<tString> vNames = { "Options", "Game", "Controls", "Display", "Graphics", "Audio", "Accessibility", "Accessibility Gameplay", "New Game", "VR Accessibility" };
++		ImGui_StopTimer("TransitionOut");
++		ImGui_StopTimer("TransitionIn");
++		mfTransitionAlpha = 1.f;
++		mlFirstItemId = 0;
++		mlLastInFocus = 0;
++		if(mlVROptionsTourStep < int(vPages.length()))
++		{
++			mCurrentGroup = eMainMenuGroup(vPages[mlVROptionsTourStep]);
++			mTargetGroup = mCurrentGroup;
++			mbVROptionsTourRowsWanted = true;
++			VRTourSay("page " + vNames[mlVROptionsTourStep] + "\n");
++			mlVROptionsTourStep++;
++			mfVROptionsTourWait = 1.5f;
++			return;
++		}
++		int lPages = int(vPages.length());
++		cConfigFile@ pConfig = cLux_GetUserConfig();
++		if(mlVROptionsTourStep == lPages || mlVROptionsTourStep == lPages + 1)
++		{
++			// (Still on the VR Accessibility page, the last one: its Game Hints row pressed right as a player's arrow
++			// presses it (mlVROptionsTourPress), then again to put it back; VRGameSettingRow sets the game's ShowHints.)
++			if(pConfig !is null) VRTourSay("Game Hints " + (mlVROptionsTourStep == lPages ? "before" : "after a press") + ": the game's ShowHints " +
++				(pConfig.GetBool("Gameplay", "ShowHints", true) ? "on" : "off") + "\n");
++			msSelectedVRButton = "VR_GameHints";
++			mlVROptionsTourPress = 1;
++			mlVROptionsTourStep++;
++			mfVROptionsTourWait = 1.0f;
++			return;
++		}
++		if(mlVROptionsTourStep == lPages + 2 && pConfig !is null)
++			VRTourSay("Game Hints after a second press: the game's ShowHints " + (pConfig.GetBool("Gameplay", "ShowHints", true) ? "on" : "off") + "\n");
++		mCurrentGroup = eMainMenuGroup_Options;
++		mTargetGroup = eMainMenuGroup_Options;
++		cViewport@ pViewport = cLux_GetViewport();
++		cPostEffect_ToneMapping@ pToneMapping = pViewport !is null ? pViewport.GetToneMappingEffect() : null;
++		if(mlVROptionsTourStep == lPages + 2 && pConfig !is null)
++		{
++			bool bGrainWas = pConfig.GetBool("Graphics", "FilmGrainActive", true);
++			bool bDynamicWas = pConfig.GetBool("Screen", "DynamicResolution", false);
++			ApplySettings(false);
++			VRTourSay("the settings applied, as a page's Back applies them\n");
++			pConfig.SetBool("Graphics", "FilmGrainActive", true);
++			pConfig.SetBool("Screen", "DynamicResolution", true);
++			VRApplyUserConfig();
++			VRTourSay("applied with film grain and dynamic resolution on in memory: film grain on the picture " +
++				(pToneMapping !is null ? (pToneMapping.GetFilmGrainActive() ? "on" : "off") : "unknown") + "; the values given back " +
++				(pConfig.GetBool("Graphics", "FilmGrainActive", false) && pConfig.GetBool("Screen", "DynamicResolution", false) ? "yes" : "NO") + "\n");
++			pConfig.SetBool("Graphics", "FilmGrainActive", bGrainWas);
++			pConfig.SetBool("Screen", "DynamicResolution", bDynamicWas);
++			VRApplyUserConfig();
++			VRTourSay("the player's values back: film grain " + (bGrainWas ? "on" : "off") + ", dynamic resolution " +
++				(bDynamicWas ? "on" : "off") + "\n");
++			mlVROptionsTourStep++;
++			mfVROptionsTourWait = 2.5f;
++			return;
++		}
++		if(mlVROptionsTourStep == lPages + 3)
++		{
++			if(pToneMapping !is null) pToneMapping.SetFilmGrainActive(true);
++			VRTourSay("film grain switched on on the picture\n");
++			cGraphics_GetLowLevel().SetVsyncMode(eVSyncMode_On);
++			VRTourSay("V-Sync switched on through the game's own setter\n");
++			mlVROptionsTourStep++;
++			mfVROptionsTourWait = 2.5f;
++			return;
++		}
++		VRTourSay("film grain on the picture now " + (pToneMapping !is null ? (pToneMapping.GetFilmGrainActive() ? "on" : "off") : "unknown") + "\n");
++		mCurrentGroup = eMainMenuGroup_Main;
++		mTargetGroup = eMainMenuGroup_Main;
++		mbVROptionsTourRowsWanted = false;
++		mlVROptionsTourStep = -1;
++		mbMenuButtonPressed = true; // (as the menu button unpauses: see OnAction)
++		msSelectedPauseMenuButton = "ReturnToGame";
++		ResetBlur();
++		VRTourSay("done\n");
 +	}
 +
 +	// BunkerVR: the headset taken off, or its own menu opened (SteamVR's dashboard, the Meta menu):
@@ -369,11 +620,21 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +		VRUpdateJump(afTimeStep); // BunkerVR
 +		VRUpdateStartupBlur(); // BunkerVR
 +		VRRecommendedGraphics(); // BunkerVR
++		VRKeepSettingsSafe(); // BunkerVR
 +		VRPauseWhileAway(); // BunkerVR
++		VROptionsTour(afTimeStep); // BunkerVR
 +		
 =283
 +		if(cVR_Active()) mouseGfx.mColor = cColor(1.0f, 0.0f); // BunkerVR: drawn unseen in the headset, so the game's default cannot take its place
-=220
+=155
+-1
++			ImGui_SetModUseInput(true);
++			if(mlVROptionsTourPress != 0) // BunkerVR: the Options tour's one left or right press (VROptionsTour)
++			{
++				mlActionHorizontal += mlVROptionsTourPress;
++				mlVROptionsTourPress = 0;
++			}
+=64
 +		// BunkerVR: started from a test map's shortcut, the game opens that test
 +		// map's mod, and that mod goes straight into its room.
 +		VRGrabTestLaunch(afTimeStep);
@@ -650,13 +911,130 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 =118
 -1
 +		array<tString> vMenuItemsPC = {"Options_Game", "Options_Controls", "Options_Display", "Options_Graphics", "Options_Audio", "Options_Accessibility"}; // BunkerVR: no VR page here: it opens from the main menu
-=5244
+=597
++		VRLeaveOutRows(vMenuItems); // BunkerVR: the rows left out while VR is on (VRHidesRow)
+=71
+-1
++		if (VRHidesRow("ShowHints")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=18
+-1
++		if (VRHidesRow("GamePausingHints")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=20
+-1
++			if (VRHidesRow("CrosshairSimple")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++			else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=17
+-1
++			if (VRHidesRow("HideCrosshair")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++			else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=53
+-1
++			if (VRHidesRow("PadVibration")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++			else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=139
++		VRLeaveOutRows(vMenuItems); // BunkerVR: the rows left out while VR is on (VRHidesRow)
+=38
+-1
++			if (VRHidesRow("MouseSens")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++			else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=15
+-1
++			if (VRHidesRow("InvertMouseY")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++			else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=11
+-1
++			if (VRHidesRow("SmoothMouse")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++			else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=36
+-1
++		if (VRHidesRow("GamepadSens")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=15
+-1
++		if (VRHidesRow("InvertGamepadY")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=11
+-1
++		if (VRHidesRow("PadVibration")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=11
+-1
++		if (VRHidesRow("GamepadMapping")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=1220
++		VRLeaveOutRows(vMenuItems); // BunkerVR: the rows left out while VR is on (VRHidesRow)
+=76
+-1
++		if (VRHidesRow("DynamicResolution")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=41
+-1
++		if (VRHidesRow("VSync")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=21
+-1
++		if (VRHidesRow("UpdateRate")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=18
+-1
++		if (VRHidesRow("AllowSlowdowns")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=18
+-1
++		if (VRHidesRow("FOV")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=127
++		VRLeaveOutRows(vMenuItems); // BunkerVR: the rows left out while VR is on (VRHidesRow)
+=44
+-1
++		if (VRHidesRow("AutoDetect")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=341
+-1
++		if (VRHidesRow("FilmGrain")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=768
++		// BunkerVR: while VR is on, the graphics lowered again to the mod's recommended ones for VR (the game runs this
++		// by itself at its first start, and its presets raise them).
++		if(cVR_Running())
++		{
++			tString sVRLowered = VRLowerGraphics(mpConfig);
++			if(sVRLowered != "") Log("BunkerVR: after the game's Auto Detect, the graphics lowered for the headset:" + sVRLowered + "\n");
++		}
++
+=1499
 -2
 +			mbShowNewGamePlusPopUpMsg = false;
 +			mbShowNewGamePlusButton = false;
 =127
 +				cVR_MenuFocus(); // BunkerVR: a light buzz in the pointing hand
-=477
+=17
++		VRLeaveOutRows(vMenuItems); // BunkerVR: the rows left out while VR is on (VRHidesRow)
+=54
+-1
++		if (VRHidesRow("ReduceCameraMotion")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=13
+-1
++		if (VRHidesRow("ScreenDisortion")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=30
+-1
++		if (VRHidesRow("AccessibilityInput")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=61
++		VRLeaveOutRows(vMenuItems); // BunkerVR: the rows left out while VR is on (VRHidesRow)
+=28
+-1
++		if (VRHidesRow("AimAssist")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=13
+-1
++		if (VRHidesRow("WeaponSway")) mlCurrentItemId--; // BunkerVR: left out while VR is on (VRHidesRow): the ++ below gives its place back
++		else if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
+=256
 +	// BunkerVR: the VR menu. It is opened by its own button on the first page
 +	// of the main menu (and of the pause menu), not from Options. Its first
 +	// page lists six pages of settings, named and grouped as native VR games
@@ -753,6 +1131,26 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +			if (lNewValue != lValue && bModHere)
 +			{
 +				VRSetOption(alOption, lNewValue);
++			}
++			msSelectedVRButton = OptionMenu_UpdateFocusCustom(avMenuItems, avMenuItems[mlCurrentItemId], msSelectedVRButton);
++		}
++		mlCurrentItemId++;
++	}
++
++	// One row of the VR menu's Accessibility page for one of the game's own on/off settings (its Hints and Game
++	// Pausing Hints, which are left out of its Game page while VR runs, so the hints are set in one place): read from
++	// and written to the game's saved settings and applied, as its Game page does, so flat play keeps the same value.
++	void VRGameSettingRow(const array<tString> &in avMenuItems, const tString &in asSection, const tString &in asKey, bool abDefault, const array<tString> &in avOffOn, cVector2f avRightAnchor, cVector3f avInfoBoxPos)
++	{
++		if (OptionMenu_CheckOutOfLimits(mlCurrentItemId) == false)
++		{
++			int lValue = mpConfig.GetBool(asSection, asKey, abDefault) ? 1 : 0;
++			int lNewValue = OptionMenu_ButtonOptionsMultiSelect(avMenuItems[mlCurrentItemId-mlFirstItemId], kOptionsAccessibilityButtonPos, mlCurrentItemId, msSelectedVRButton, avOffOn, lValue, false, mlActionHorizontal, "menu", 0, avRightAnchor, avInfoBoxPos, mfTransitionAlpha, false, false, true, "", cString_To16Char(""), false, false);
++			if (lNewValue != lValue)
++			{
++				mpConfig.SetBool(asSection, asKey, lNewValue == 1);
++				ApplySettings();
++				Log("BunkerVR: the VR menu's " + avMenuItems[mlCurrentItemId-mlFirstItemId] + " set " + (lNewValue == 1 ? "on" : "off") + " (the game's " + asSection + " " + asKey + ")\n");
 +			}
 +			msSelectedVRButton = OptionMenu_UpdateFocusCustom(avMenuItems, avMenuItems[mlCurrentItemId], msSelectedVRButton);
 +		}
@@ -917,6 +1315,8 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +			sTitle = "VR_Access";
 +			vMenuItems.push_back("VR_Hints");
 +			vMenuItems.push_back("VR_HintsReset");
++			vMenuItems.push_back("VR_GameHints"); // BunkerVR: the game's own Hints and Game Pausing Hints (VRGameSettingRow)
++			vMenuItems.push_back("VR_GamePausingHints");
 +			vMenuItems.push_back("VR_ThrowHelp");
 +			vMenuItems.push_back("VR_Reach");
 +			vMenuItems.push_back("VR_Vibration");
@@ -937,6 +1337,7 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +
 +		if (cLux_GetInputHandler().GetGamepadWasLastDeviceUsed()==false)
 +			vMenuItems.push_back("Back");
++		VRLeaveOutRows(vMenuItems); // BunkerVR: (none of these is left out; the Options tour logs the rows)
 +
 +		for (int i=0; i<vMenuItems.length(); i++)
 +		{
@@ -1030,6 +1431,8 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +
 +			VROptionRow(vMenuItems, 40, vHints, vRightAnchor, vInfoBoxPos); // (the hints on the objects)
 +			VROptionRow(vMenuItems, 41, vHintsReset, vRightAnchor, vInfoBoxPos); // (the mod always answers "first choice"; picking the other one shows every hint again)
++			VRGameSettingRow(vMenuItems, "Gameplay", "ShowHints", true, vOffOn, vRightAnchor, vInfoBoxPos);
++			VRGameSettingRow(vMenuItems, "Gameplay", "GamePausingHints", true, vOffOn, vRightAnchor, vInfoBoxPos);
 +			VROptionRow(vMenuItems, 22, vThrow, vRightAnchor, vInfoBoxPos);
 +			VROptionRow(vMenuItems, 23, vReach, vRightAnchor, vInfoBoxPos);
 +			VROptionRow(vMenuItems, 24, vVibration, vRightAnchor, vInfoBoxPos);
@@ -1074,7 +1477,10 @@ to b0d1de6bbbf291be8a5e1f73f0605db8549bcb1878baca2f084f5a0065a9f702 467410
 +	
 +	//------------------------------------------------------- 
 +
-=2246
+=2098
+-1
++		mbRestartWarning = VRApplyUserConfig(); // BunkerVR: film grain and dynamic resolution off while VR is on
+=147
 +	bool mbVRPreMenuHeld = false; // BunkerVR: the game's own start waiting for the studio's card (its last state, for the log)
 =71
 +	[nosave] tString msSelectedVRButton; // BunkerVR

@@ -1,7 +1,7 @@
 BunkerVR patch 1
 file config/base_english.lang
 from 7114e42bd563b81888592c60dd1103408cd675c7230994857cb58f3d2cdc1ed6 57782
-to ff9ba6ebe1ada4ffc185305d58b13baea27758d325ad67f299a4cc45a22c6030 67587
+to 310eccd568c61abfdec719acb32d81e39a041b25d710880ddcbbefbfaba46ed1 68012
 =460
 +	<Entry Name="Options_VR">VR</Entry>
 +	<Entry Name="VRMenu">VR SETTINGS</Entry>
@@ -113,6 +113,10 @@ to ff9ba6ebe1ada4ffc185305d58b13baea27758d325ad67f299a4cc45a22c6030 67587
 +	<Entry Name="VR_Always">Always</Entry>
 +	<Entry Name="VR_HintsReset">Show Learned Hints Again</Entry>
 +	<Entry Name="VR_HintsReset_Info">Press either arrow on this row: every hint shows again until you have used it three times.</Entry>
++	<Entry Name="VR_GameHints">Game Hints</Entry>
++	<Entry Name="VR_GameHints_Info">The game's own hints on the screen. The same setting as Hints in the game's Options when you play without VR.</Entry>
++	<Entry Name="VR_GamePausingHints">Game Pausing Hints</Entry>
++	<Entry Name="VR_GamePausingHints_Info">Whether the game's own hints pause the game. The same setting as in the game's Options when you play without VR.</Entry>
 +	<Entry Name="VR_MenuDistance">Menu Distance</Entry>
 +	<Entry Name="VR_MenuDistance_Info">How far away the game's menus and messages appear.</Entry>
 +	<Entry Name="VR_Near">Near</Entry>

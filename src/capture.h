@@ -24,6 +24,13 @@ void CaptureOnFrameEnd(int eye, unsigned long long serial, int width, int height
 // captured, with the drawing target that holds it.
 void CaptureInterfaceOnFrameEnd(unsigned int framebuffer, int width, int height);
 
+// The window's own picture (what the monitor shows), saved as
+// "<name>_window.bmp" next to the game's exe at the end of the next frame:
+// the pretend headset's "windowshot <name>". Call CaptureWindowOnFrameEnd
+// once per frame, last, with the window's size.
+void CaptureWindowRequest(const char* name);
+void CaptureWindowOnFrameEnd(int width, int height);
+
 // During the timing measurement, one frame is deliberately tilted upwards.
 // Returns the tilt (in radians) to add for this frame, usually 0.
 float CaptureGetTestTilt(unsigned long long serial);

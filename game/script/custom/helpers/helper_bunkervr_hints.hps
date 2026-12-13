@@ -16,8 +16,9 @@ const int glBunkerVR_HintThingNote = 1;		// a note or a photo (Prop_Readable): i
 const int glBunkerVR_HintThingDogTag = 2;	// a dogtag or the code sign (Prop_ReadableDogTag): held and read
 const int glBunkerVR_HintThingLock = 3;		// a number lock (Prop_CombinationLock): a fingertip takes it
 const int glBunkerVR_HintThingBox = 4;		// the storage box (Prop_AuxiliaryInventory)
-const int glBunkerVR_HintThingMap = 5;		// a wall map (Area_Zoom)
+const int glBunkerVR_HintThingMap = 5;		// a wall map still to be found (Area_Zoom: found by looking at it, or a squeeze)
 const int glBunkerVR_HintThingLadder = 6;	// a ladder (Area_Ladder)
+const int glBunkerVR_HintThingMapTable = 7;	// the safe room's map table (Area_Zoom: a squeeze shows the game's hint for the map)
 
 // An offer is kept this long (seconds of game time).
 const float gfBunkerVR_HintOfferFresh = 0.25f;
@@ -32,6 +33,7 @@ tString BunkerVR_HintForThing(int alCrossHair, int alThing)
 	if(alThing == glBunkerVR_HintThingLock) return ""; // (the fingertip's own: offered by the buttons' code, VRPushButtons)
 	if(alThing == glBunkerVR_HintThingBox) return "box";
 	if(alThing == glBunkerVR_HintThingMap) return "map";
+	if(alThing == glBunkerVR_HintThingMapTable) return "press";
 	if(alThing == glBunkerVR_HintThingLadder) return "ladder";
 	if(alCrossHair == eCrossHairState_PickUp) return "take";
 	if(alCrossHair == eCrossHairState_PullDoor || alCrossHair == eCrossHairState_PullDoorHatch || alCrossHair == eCrossHairState_PullOut ||

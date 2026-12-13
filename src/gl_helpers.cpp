@@ -240,12 +240,15 @@ static GenQueriesFn glxGenQueries = nullptr;
 static QueryCounterFn glxQueryCounter = nullptr;
 static GetQueryObjectivFn glxGetQueryObjectiv = nullptr;
 static GetQueryObjectui64vFn glxGetQueryObjectui64v = nullptr;
+typedef GLboolean (APIENTRY* IsFramebufferFn)(GLuint framebuffer);
+static IsFramebufferFn glxIsFramebuffer = nullptr;
 
 static void LoadExtras()
 {
     static bool tried = false;
     if (tried) return;
     tried = true;
+    Load(glxIsFramebuffer, "glIsFramebuffer");
     Load(glxGetNamedFramebufferAttachmentParameteriv, "glGetNamedFramebufferAttachmentParameteriv");
     Load(glxGetTextureLevelParameteriv, "glGetTextureLevelParameteriv");
     Load(glxGetNamedRenderbufferParameteriv, "glGetNamedRenderbufferParameteriv");
@@ -256,13 +259,15 @@ static void LoadExtras()
 }
 
 // How big the picture is that `framebuffer` draws into (its first color
-// attachment). Asked again only every 90 calls or for another framebuffer.
-static bool FramebufferPictureSize(GLuint framebuffer, int& width, int& height)
+// attachment). Asked again only every 90 calls or for another framebuffer,
+// unless `fresh` (a framebuffer made again can have the same name as the one
+// before it, with a different size).
+static bool FramebufferPictureSize(GLuint framebuffer, int& width, int& height, bool fresh = false)
 {
     static GLuint knownFor = 0;
     static int knownWidth = 0, knownHeight = 0;
     static unsigned callsLeft = 0;
-    if (framebuffer == knownFor && callsLeft > 0 && knownWidth > 0)
+    if (!fresh && framebuffer == knownFor && callsLeft > 0 && knownWidth > 0)
     {
         --callsLeft;
         width = knownWidth;
@@ -293,6 +298,15 @@ static bool FramebufferPictureSize(GLuint framebuffer, int& width, int& height)
     width = w;
     height = h;
     return true;
+}
+
+bool GlGetFramebufferSize(GLuint framebuffer, int& width, int& height)
+{
+    width = height = 0;
+    if (framebuffer == 0) return false;
+    LoadExtras();
+    if (!glxIsFramebuffer || !glxIsFramebuffer(framebuffer)) return false;
+    return FramebufferPictureSize(framebuffer, width, height, true);
 }
 
 bool GlGetPictureSize(GLuint framebuffer, int& width, int& height)
@@ -334,6 +348,11 @@ static bool g_timerReady = false;
 static int g_timerSlot = -1;
 static double g_timerSum[kGlTimerMarks + 1];   // per mark: ms to the next mark of the frame; the last: the whole frame
 static unsigned g_timerCount[kGlTimerMarks + 1];
+static unsigned long long g_timerFrameOf[kTimerFrames]; // which frame (GlTimerFrame) each slot's marks were made in
+static unsigned long long g_timerFrames = 0;            // frames begun (mark 0)
+static double g_timerBusyMs = -1.0;                     // the newest frame read: the card's time from the world to the mod's end
+static unsigned long long g_timerBusyFrame = 0;          // and which frame that was
+static bool g_timerNotTypical[kTimerFrames];             // a frame not like the others (GlTimerFrameNotTypical): no busy time from it
 
 static bool TimerResult(GLuint query, GLxuint64& value)
 {
@@ -353,6 +372,18 @@ static void ReadTimerFrame(int slot)
     for (int m = 0; m < kGlTimerMarks; ++m)
         have[m] = g_timerUsed[slot][m] && TimerResult(g_timerQueries[slot][m], times[m]);
     if (!have[0]) return;
+
+    // The card's own time in this frame: from the world's start (mark 1) to
+    // the end of the mod's work (mark 6). Its work in that span comes in
+    // faster than it can do it, so the span is its busy time; the wait for
+    // the next frame (6 to the next 0) and the game's update before the world
+    // (0 to 1, the card idle) are left out.
+    if (have[1] && have[6] && times[6] > times[1] && !g_timerNotTypical[slot])
+    {
+        g_timerBusyMs = (double)(times[6] - times[1]) / 1000000.0;
+        g_timerBusyFrame = g_timerFrameOf[slot];
+    }
+
     int last = 0;
     for (int m = 1; m < kGlTimerMarks; ++m)
     {
@@ -388,10 +419,30 @@ void GlTimerMark(int mark)
         g_timerSlot = (g_timerSlot + 1) % kTimerFrames;
         ReadTimerFrame(g_timerSlot);
         for (int m = 0; m < kGlTimerMarks; ++m) g_timerUsed[g_timerSlot][m] = false;
+        g_timerFrameOf[g_timerSlot] = ++g_timerFrames;
+        g_timerNotTypical[g_timerSlot] = false;
     }
     if (g_timerSlot < 0) return;
     glxQueryCounter(g_timerQueries[g_timerSlot][mark], GLX_TIMESTAMP);
     g_timerUsed[g_timerSlot][mark] = true;
+}
+
+unsigned long long GlTimerFrame()
+{
+    return g_timerFrames;
+}
+
+void GlTimerFrameNotTypical()
+{
+    if (g_timerSlot >= 0) g_timerNotTypical[g_timerSlot] = true;
+}
+
+bool GlTimerLatestBusy(double& ms, unsigned long long& frame)
+{
+    if (g_timerBusyMs < 0.0) return false;
+    ms = g_timerBusyMs;
+    frame = g_timerBusyFrame;
+    return true;
 }
 
 bool GlTimerTakeAverages(double averages[kGlTimerMarks + 1])
@@ -718,6 +769,21 @@ void GlCopyToTexture(GLuint sourceFramebuffer, int sourceLeft, int sourceBottom,
 
     GlCopy(sourceFramebuffer, sourceLeft, sourceBottom, sourceRight, sourceTop,
            g_copyFramebuffer, 0, 0, textureWidth, textureHeight);
+
+    glxFramebufferTexture2D(GLX_DRAW_FRAMEBUFFER, GLX_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+}
+
+void GlCopyToTextureAt(GLuint sourceFramebuffer, int sourceLeft, int sourceBottom, int sourceRight, int sourceTop,
+                       GLuint texture, int targetLeft, int targetBottom, int targetRight, int targetTop)
+{
+    if (!g_loaded) return;
+    if (g_copyFramebuffer == 0) glxGenFramebuffers(1, &g_copyFramebuffer);
+
+    glxBindFramebuffer(GLX_DRAW_FRAMEBUFFER, g_copyFramebuffer);
+    glxFramebufferTexture2D(GLX_DRAW_FRAMEBUFFER, GLX_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+
+    GlCopy(sourceFramebuffer, sourceLeft, sourceBottom, sourceRight, sourceTop,
+           g_copyFramebuffer, targetLeft, targetBottom, targetRight, targetTop);
 
     glxFramebufferTexture2D(GLX_DRAW_FRAMEBUFFER, GLX_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
 }

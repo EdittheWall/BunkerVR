@@ -1,8 +1,11 @@
 BunkerVR patch 1
 file script/custom/player/Player_Custom.hps
 from d5ceb3772faaf5e29d774ec94917e6b45dd4c031277a52aef60fa05364dc9509 163903
-to 8801148f4d3c967e7dfaaa349cfa97cb106956bf2fd8338fa38a50fbca59956d 174667
-=260
+to 61c08a58a55a55e220c703c22de8d222bc718382acf3d5103c7d9eeca3f366ae 174799
+=209
+-1
++		int lAimAssistAmount = (cVR_Running() ? 0 : pConfig.GetInt("Accessibility", "AimAssist", 0)); // BunkerVR: none while VR runs (it would turn the body and the view toward targets; its row is left out in VR)
+=50
 -1
 +		mlCheckHealth_Mode = (cVR_Running() ? 0 : pConfig.GetInt("Accessibility", "CheckHealthMode", 0)); // BunkerVR: Hold while VR runs (the mod holds the game's buttons as long as a hand does)
 =26

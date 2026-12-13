@@ -1,0 +1,111 @@
+// BunkerVR: a soft part that swings: a few points along a soft part of a held thing (the molotov's rag), the first
+// held to the thing, each of the others pulled back by a spring to where the thing's own shape has it, with gravity
+// and the air's damping, and the links between them kept their own length. So the part sags a little under its own
+// weight, lags behind the thing when it is swung, overshoots and settles. A cheap chain, as held soft parts are done in
+// native VR games (a mass on a springy rod per point; links of a fixed length between them, as Verlet cloth), stepped at most gfBunkerVR_ChainStepMost at a time so it is the same at any frame rate. Kept by the script
+// that draws the part (it reads the points back and turns the part's bones onto them).
+
+//------------------------------------------------------------
+
+const float gfBunkerVR_ChainStepMost = 0.004f;		// stepped at most this long at a time (seconds)
+const float gfBunkerVR_ChainGapMost = 0.1f;		// a gap longer than this (a pause, a load) starts it afresh in its shape
+
+class cBunkerVR_Chain
+{
+	array<cVector3f> mvAt;		// the points now (the world's)
+	array<cVector3f> mvSpeed;	// their speeds (m/s)
+	array<cVector3f> mvRestWas;	// where the thing's shape had them at the last step
+	array<float> mvStiff;		// each point's spring back to its place (1/s^2; the first point is held, its own unused)
+	float mfDamp = 6.0f;		// the air's damping (1/s)
+	float mfGravity = 9.8f;		// m/s^2 (used when mbForceSet is false)
+	cVector3f mvForce = cVector3f(0.0f, 0.0f, 0.0f);	// ...else this pull on every point instead (m/s^2: gravity less what the part's own shape already shows of it)
+	bool mbForceSet = false;
+	array<cVector3f> mvCapsuleA;	// solid parts the points stay out of: capsules from A to B (the world's), each of its radius (m)
+	array<cVector3f> mvCapsuleB;
+	array<float> mvCapsuleRadius;
+	bool mbKnown = false;
+
+	// Started afresh in its shape at the next step.
+	void Reset()
+	{
+		mbKnown = false;
+	}
+
+	// How far the last point is from where the thing's shape has it (m): the part's sag and swing.
+	float TipOff(const array<cVector3f> &in avRest)
+	{
+		uint lLast = mvAt.length();
+		if(lLast == 0 || avRest.length() != lLast) return 0.0f;
+		return (mvAt[lLast - 1] - avRest[lLast - 1]).Length();
+	}
+
+	// A point pushed out of the solid parts (the capsules), if it is in one.
+	cVector3f OutOfSolid(const cVector3f &in avAt)
+	{
+		cVector3f vAt = avAt;
+		for(uint c = 0; c < mvCapsuleA.length() && c < mvCapsuleB.length() && c < mvCapsuleRadius.length(); ++c)
+		{
+			cVector3f vLine = mvCapsuleB[c] - mvCapsuleA[c];
+			float fLine = cMath_Vector3Dot(vLine, vLine);
+			float fAlong = fLine > 0.0000001f ? cMath_Clamp(cMath_Vector3Dot(vAt - mvCapsuleA[c], vLine) / fLine, 0.0f, 1.0f) : 0.0f;
+			cVector3f vNear = mvCapsuleA[c] + vLine * fAlong;
+			cVector3f vOut = vAt - vNear;
+			float fOut = vOut.Length();
+			if(fOut < mvCapsuleRadius[c] && fOut > 0.000001f) vAt = vNear + vOut * (mvCapsuleRadius[c] / fOut);
+		}
+		return vAt;
+	}
+
+	// One step: avRest are the points' places in the thing's shape now (the world's), afTimeStep since the last step.
+	void Step(const array<cVector3f> &in avRest, float afTimeStep)
+	{
+		uint lCount = avRest.length();
+		if(mbKnown == false || mvAt.length() != lCount || afTimeStep > gfBunkerVR_ChainGapMost || afTimeStep < 0.0f)
+		{
+			mvAt = avRest;
+			mvRestWas = avRest;
+			mvSpeed.resize(lCount);
+			for(uint i = 0; i < lCount; ++i) mvSpeed[i] = cVector3f(0.0f, 0.0f, 0.0f);
+			mbKnown = true;
+			return;
+		}
+		if(afTimeStep <= 0.0f || lCount < 2) return;
+
+		array<float> vLength;
+		vLength.resize(lCount);
+		for(uint i = 1; i < lCount; ++i) vLength[i] = (avRest[i] - avRest[i - 1]).Length();
+
+		int lSteps = int(afTimeStep / gfBunkerVR_ChainStepMost) + 1;
+		if(lSteps > 30) lSteps = 30;
+		float fStep = afTimeStep / float(lSteps);
+		cVector3f vGravity = mbForceSet ? mvForce : cVector3f(0.0f, -mfGravity, 0.0f);
+		array<cVector3f> vWas;
+		vWas.resize(lCount);
+		for(int s = 1; s <= lSteps; ++s)
+		{
+			// (The thing's shape moved evenly through the step, so a held end swung fast drags the rest smoothly.)
+			float fShare = float(s) / float(lSteps);
+			for(uint i = 0; i < lCount; ++i) vWas[i] = mvAt[i];
+			mvAt[0] = mvRestWas[0] + (avRest[0] - mvRestWas[0]) * fShare;
+			for(uint i = 1; i < lCount; ++i)
+			{
+				cVector3f vPlace = mvRestWas[i] + (avRest[i] - mvRestWas[i]) * fShare;
+				float fStiff = i < mvStiff.length() ? mvStiff[i] : 200.0f;
+				cVector3f vPull = (vPlace - mvAt[i]) * fStiff - mvSpeed[i] * mfDamp + vGravity;
+				mvSpeed[i] = mvSpeed[i] + vPull * fStep;
+				mvAt[i] = mvAt[i] + mvSpeed[i] * fStep;
+			}
+			// The links their own length, from the held end out; the speeds what the points really did.
+			for(uint i = 1; i < lCount; ++i)
+			{
+				cVector3f vLink = mvAt[i] - mvAt[i - 1];
+				float fLink = vLink.Length();
+				if(fLink > 0.000001f) mvAt[i] = mvAt[i - 1] + vLink * (vLength[i] / fLink);
+				mvAt[i] = OutOfSolid(mvAt[i]);
+				mvSpeed[i] = (mvAt[i] - vWas[i]) * (1.0f / fStep);
+			}
+			mvSpeed[0] = (mvAt[0] - vWas[0]) * (1.0f / fStep);
+		}
+		mvRestWas = avRest;
+	}
+}

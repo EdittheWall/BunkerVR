@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(BunkerVR VERSION 2.10 LANGUAGES C CXX)
+project(BunkerVR VERSION 2.11 LANGUAGES C CXX)
 
 # The game is a 64-bit program, so the DLL must be 64-bit too.
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -85,6 +85,7 @@ add_library(bunkervr SHARED
     src/pointer.cpp
     src/posetool.cpp
     src/proxy.cpp
+    src/resolution.cpp
     src/sampler.cpp
     src/scene.cpp
     src/scriptfuncs.cpp

@@ -1,14 +1,33 @@
 BunkerVR patch 1
 file script/areas/Area_Zoom.hps
 from 7d07f1c01b0bd3486f69b529c43d29fc3165fa30283bfcf64a982f9097339ea4 6020
-to 78057998bab6896e7ac53c9a822724d016c611f3f1c46964e379ec2abe38a4a3 6753
-=105
+to 8900271358c5020cefe86fff7d2ec75c8f114127afcd996263f282a34f1747d3 10042
+=3
++#include "custom/helpers/helper_bunkervr_lookmap.hps" // BunkerVR: a wall map found by looking at it (VRUpdateLook)
+=16
++		// BunkerVR: a wall map found by looking at it (OnVariableUpdate): kept awake as the game's own looking areas are
++		// (an area falls asleep after its first update), and looked about from often enough to time a look.
++		mBaseObj.SetAutoSleep(false);
++		mBaseObj.SetVariableUpdateRate(gfBunkerVR_LookMapCheckEvery);
+=27
++		msVRInteractCallback = apVars.GetVarString("PlayerInteractCallback",""); // BunkerVR: (VRUpdateLook)
+=24
++	// BunkerVR: (the game's own looking areas look about them here, a few times a second)
++	void OnVariableUpdate(float afTimeStep)
++	{
++		VRUpdateLook(afTimeStep);
++	}
++	
++	//------------------------------------------------------------
++	
+=35
 +		// BunkerVR: in a headset the map stays on the wall for the player to lean in to. The game's
 +		// zoomed view moves the camera by itself, draws its labels where a flat screen would have them,
 +		// and is left only by a button nothing names. What using it does in the game still runs: the
 +		// level's own callback (the map found), and the one for coming up to it (a hint).
 +		if(cVR_Active())
 +		{
++			mbVRLookDone = true; // (found by the hand: not again by looking)
 +			tString sVRMethod = "void " + msZoomedCallback + "(int alState)";
 +			if(msZoomedCallback != "" && cLux_GetCurrentMap().ScriptMethodExists(sVRMethod) && cLux_GetCurrentMap().ScriptPrepare(sVRMethod))
 +			{
@@ -18,4 +37,51 @@ to 78057998bab6896e7ac53c9a822724d016c611f3f1c46964e379ec2abe38a4a3 6753
 +			return false;
 +		}
 +		
+=101
++	
++	//------------------------------------------------------------
++	
++	// BunkerVR: in the headset a wall map (a zoom area whose use finds a map: its interact callback is a level's
++	// OnInteract_Show<...>Map) is found by looking at it, as a player reads a map on a wall, not only by a hand's squeeze
++	// in it: the head near it and before its face, the view on it, nothing between, held a moment
++	// (BunkerVR_LookMapSees, BunkerVR_LookMapHold); then what the squeeze does runs (the level's own callback, which finds
++	// the map and shows the game's "map acquired", and the zoomed callback with 1), once.
++	void VRUpdateLook(float afTimeStep)
++	{
++		if (mbVRLookDone || cVR_Active() == false) return;
++		if (cString_GetFirstStringPos(msVRInteractCallback, "Map") < 0) { mbVRLookDone = true; return; }
++		float fStep = cMath_Min(afTimeStep, 0.5f); // (a long gap between looks is not a long look)
++		// (Its face looks the way the game's own zoomed view looks from: PlayerState_Interact_ZoomArea.hps SetupZoomArea.)
++		cVector3f vFront = cMath_MatrixInverse(mBaseObj.GetMatrix().GetRotation()).GetForward();
++		cVector3f vSize = mBaseObj.GetSize();
++		float fHalf = cMath_Sqrt(vSize.x * vSize.x + vSize.y * vSize.y) * 0.5f;
++		if (BunkerVR_LookMapSees(mBaseObj.GetPosition(), vFront, fHalf, vSize.z * 0.5f) == false)
++		{
++			mfVRLookFor = 0.0f;
++			return;
++		}
++		mfVRLookFor += fStep;
++		if (mfVRLookFor < gfBunkerVR_LookMapHold) return;
++		cLuxMap@ pMap = cLux_GetCurrentMap();
++		if (pMap is null) return;
++		mbVRLookDone = true;
++		tString sFound = "void " + msVRInteractCallback + "(const tString &in asEntity)";
++		if (pMap.ScriptMethodExists(sFound) && pMap.ScriptPrepare(sFound))
++		{
++			pMap.SetArgString(0, mBaseObj.GetName());
++			pMap.ScriptExecute();
++		}
++		tString sZoomed = "void " + msZoomedCallback + "(int alState)";
++		if (msZoomedCallback != "" && pMap.ScriptMethodExists(sZoomed) && pMap.ScriptPrepare(sZoomed))
++		{
++			pMap.SetArgInt(0, 1);
++			pMap.ScriptExecute();
++		}
++		cVR_HintUsed("map");
++		cVR_Say("the wall map " + mBaseObj.GetName() + " found by looking at it (" + msVRInteractCallback + ")");
++	}
++	
++	[nosave] tString msVRInteractCallback = "";	// BunkerVR: the area's interact callback (VRUpdateLook)...
++	[nosave] bool mbVRLookDone = false;			// ...found already (by looking or by the hand), or not a map...
++	[nosave] float mfVRLookFor = 0.0f;			// ...and how long it has been looked at (s)
 end

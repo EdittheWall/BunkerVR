@@ -1,7 +1,7 @@
 BunkerVR patch 1
 file script/player/PlayerState_Interact_RotateBase.hps
 from 42d18dd53c5de9130efcdab2b238ca8f05b18b447ba8e2a1e165fd3cc0938002 27337
-to cfbfda519644827955fe762db2db25c4fe8cb78ecd50e122fdeb7340cc1d5fab 32108
+to 266af75abcd968c569ecf10902aa805d0b1988f1771250c93cceb7e282a6b121 39524
 =108
 +	// BunkerVR: what a VR hand holds here, for the log, and how far it turns
 +	// between two ticks in the hand (radians; 0: no ticks).
@@ -42,6 +42,19 @@ to cfbfda519644827955fe762db2db25c4fe8cb78ecd50e122fdeb7340cc1d5fab 32108
 +		cVector3f vToSpot = vSpot - vPivot;
 +		vToSpot = vToSpot - vPin * cMath_Vector3Dot(vPin, vToSpot);
 +
++		// A wheel tells the body script it is held ("BunkerVR_DoorBody", as a
++		// door does), so the other hand's squeeze on it is that hand's own
++		// hold on the rim (VRUpdateWheelHelp), not the game's button.
++		cVector3f vHelpHand = cVector3f(0.0f);
++		cVector3f vHelpSpot = cVector3f(0.0f);
++		bool bTwoHands = false;
++		if(VRHoldsRim())
++		{
++			cScript_SetGlobalVarID("BunkerVR_DoorBody", mBodyID);
++			cScript_SetGlobalVarFloat("BunkerVR_DoorTime", float(cEngine_GetGameTime()));
++			bTwoHands = VRUpdateWheelHelp(apBody, alHand, vPin, vPivot, vHelpHand, vHelpSpot, afTimeStep);
++		}
++
 +		// A wheel's rim is held like a door's bar, so the hand twists about
 +		// the rim instead of spinning around through the wheel: the bar runs
 +		// along the rim where it is held (square to the axle and to the
@@ -61,12 +74,30 @@ to cfbfda519644827955fe762db2db25c4fe8cb78ecd50e122fdeb7340cc1d5fab 32108
 +		if(vToSpot.Length() > 0.03f && vToHand.Length() > 0.03f)
 +		{
 +			float fAngle = cMath_ATan2(cMath_Vector3Dot(vPin, cMath_Vector3Cross(vToSpot, vToHand)), cMath_Vector3Dot(vToSpot, vToHand));
++			// With the other hand on the rim too, it turns halfway between
++			// where each hand would turn it, as a door held with both hands
++			// does. Each hand's spot stays on the wheel, so it doesn't jump as
++			// the other hand takes hold or lets go.
++			if(bTwoHands)
++			{
++				cVector3f vToSpot2 = vHelpSpot - vPivot;
++				vToSpot2 = vToSpot2 - vPin * cMath_Vector3Dot(vPin, vToSpot2);
++				cVector3f vToHand2 = vHelpHand - vPivot;
++				vToHand2 = vToHand2 - vPin * cMath_Vector3Dot(vPin, vToHand2);
++				if(vToSpot2.Length() > 0.03f && vToHand2.Length() > 0.03f)
++				{
++					float fAngle2 = cMath_ATan2(cMath_Vector3Dot(vPin, cMath_Vector3Cross(vToSpot2, vToHand2)), cMath_Vector3Dot(vToSpot2, vToHand2));
++					fAngle = (fAngle + fAngle2) * 0.5f;
++				}
++			}
 +			float fCatchUp = VRHoldCatchUpShare(cMath_Min(gfVRHoldCatchUp * fStrength, 0.75f), afTimeStep);
 +			fWanted = cMath_Clamp(fAngle * (fCatchUp / cMath_Max(afTimeStep, 0.004f)), -fMostSpeed, fMostSpeed);
 +			fGap = cMath_Abs(fAngle) * vToSpot.Length();
 +		}
 +		float fTurning = cMath_Vector3Dot(vPin, apBody.GetAngularVelocity());
++		float fStopWaitWas = mfVRHoldStopWait;
 +		VRHoldFeelStop(alHand, mfVRHoldLastWanted, fTurning, fGap, afTimeStep);
++		if(bTwoHands && mfVRHoldStopWait > fStopWaitWas) VRBuzzHand(mlVRWheelHelp, 0.05f, 0.6f); // (felt in both hands)
 +		mfVRHoldLastWanted = fWanted;
 +
 +		// A tick in the hand for every VRTickAngle turned (a wheel's notches).
@@ -78,6 +109,7 @@ to cfbfda519644827955fe762db2db25c4fe8cb78ecd50e122fdeb7340cc1d5fab 32108
 +			{
 +				mfVRHoldTurned = 0.0f;
 +				VRBuzzHand(alHand, 0.015f, 0.3f);
++				if(bTwoHands) VRBuzzHand(mlVRWheelHelp, 0.015f, 0.3f);
 +			}
 +		}
 +
@@ -97,7 +129,120 @@ to cfbfda519644827955fe762db2db25c4fe8cb78ecd50e122fdeb7340cc1d5fab 32108
 +			mfInteractCount += afTimeStep;
 +	}
 +
-=256
++	// BunkerVR: the other hand on a wheel's rim too, as on a door
++	// (VRUpdateHelpHand in PlayerState_Interact_SwingDoor.hps). The game has
++	// one interact button, and the hand holding the wheel (alHand) has it. The
++	// other hand, squeezing on this wheel, is left squeezing for its own hold:
++	// the body script tells the mod that it touches what that hand holds (roll
++	// 7083, kind 3; VRTouchKind in PlayerBodyHandler.hps; the wheel reports
++	// itself held in VRTurnByHand). As that squeeze starts while the hand
++	// touches this wheel, it takes hold where it touches, and is drawn there,
++	// closed round the rim as the first hand is ("BunkerVR_DoorHand2"...; see
++	// Prop_PlayerBody.hps); the wheel then turns by both hands (VRTurnByHand).
++	// It lets go when its squeeze ends, or when it is pulled
++	// gfVRInteractLetGoDistance off its spot for gfVRInteractLetGoTime. If the
++	// first hand lets go first, the mod gives the game's button to this one,
++	// and the game takes the wheel up again in it (UpdateGrabInput in vr.cpp).
++	// True while it holds, with its palm (avHand) and its spot on the wheel
++	// (avSpot). avPin and avPivot: the wheel's axle, as VRTurnByHand has it.
++	bool VRUpdateWheelHelp(iPhysicsBody@ apBody, int alHand, const cVector3f &in avPin, const cVector3f &in avPivot,
++						   cVector3f &out avHand, cVector3f &out avSpot, float afTimeStep)
++	{
++		avHand = cVector3f(0.0f);
++		avSpot = cVector3f(0.0f);
++		cCamera@ pCam = cLux_GetPlayer().GetCamera();
++		if(pCam is null) return false;
++		int lHelp = 1 - alHand;
++		tString sHelp = lHelp == 0 ? "0" : "1";
++
++		// Is that hand squeezing for its own hold (roll 7014: 12345, then 1
++		// left + 2 right)? And where is its palm (7011 left, 7012 right)?
++		float fRealRoll = pCam.GetRoll();
++		pCam.SetRoll(7014.0f);
++		cVector3f vUse = pCam.GetMatrix().GetTranslation();
++		pCam.SetRoll(lHelp == 0 ? 7011.0f : 7012.0f);
++		cVector3f vPalm = pCam.GetMatrix().GetTranslation();
++		pCam.SetRoll(fRealRoll);
++		bool bSqueeze = vUse.x > 12344.0f && vUse.x < 12346.0f && (int(vUse.y + 0.5f) & (lHelp == 0 ? 1 : 2)) != 0;
++		bool bJustSqueezed = bSqueeze && mbVRWheelHelpSqueezeWas == false;
++		mbVRWheelHelpSqueezeWas = bSqueeze;
++
++		cMatrixf mtxBody = apBody.GetLocalMatrix();
++		if(mlVRWheelHelp < 0 && bJustSqueezed)
++		{
++			// Only while it touches this wheel (reported just now).
++			float fAge = float(cEngine_GetGameTime()) - cScript_GetGlobalVarFloat("BunkerVR_TouchTime" + sHelp);
++			if(fAge > -0.001f && fAge < 0.25f && cScript_GetGlobalVarID("BunkerVR_TouchBody" + sHelp) == mBodyID)
++			{
++				mvVRWheelHelpOnBody = cMath_MatrixMul(cMath_MatrixInverse(mtxBody), vPalm);
++				mfVRWheelHelpApart = 0.0f;
++				mfVRWheelHelpBarWay = 0.0f;
++				mlVRWheelHelp = lHelp;
++				VRBuzzHand(lHelp, 0.03f, 0.4f);
++				Log("BunkerVR: the other hand takes hold of " + VRHoldWhat() + " too\n");
++			}
++		}
++		if(mlVRWheelHelp < 0) return false;
++
++		// Let go: the squeeze has ended, or the hand is pulled off its spot.
++		cVector3f vSpot = cMath_MatrixMul(mtxBody, mvVRWheelHelpOnBody);
++		if((vPalm - vSpot).Length() > gfVRInteractLetGoDistance)	mfVRWheelHelpApart += afTimeStep;
++		else														mfVRWheelHelpApart = 0.0f;
++		if(bSqueeze == false || mfVRWheelHelpApart > gfVRInteractLetGoTime)
++		{
++			if(bSqueeze) VRBuzzHand(lHelp, 0.04f, 0.4f);
++			Log("BunkerVR: the other hand lets go of " + VRHoldWhat() + "\n");
++			VRClearWheelHelp();
++			return false;
++		}
++
++		// Drawn on its spot (with the first hand's stamp, set this update),
++		// closed round the rim: the bar along the rim there, facing in, the
++		// way the hand lay along it when it took hold kept (as VRHoldSetBar
++		// does for the first hand).
++		cVector3f vToSpot = vSpot - avPivot;
++		vToSpot = vToSpot - avPin * cMath_Vector3Dot(avPin, vToSpot);
++		cVector3f vBar = cVector3f(0.0f);
++		cVector3f vOut = cVector3f(0.0f);
++		if(vToSpot.Length() > 0.03f)
++		{
++			vBar = cMath_Vector3Normalize(cMath_Vector3Cross(avPin, vToSpot));
++			vOut = avPin;
++			if(cMath_Vector3Dot(vOut, pCam.GetPosition() - vSpot) < 0.0f) vOut = vOut * -1.0f;
++			if(mfVRWheelHelpBarWay == 0.0f)
++			{
++				mfVRWheelHelpBarWay = 1.0f;
++				cMatrixf mtxPalm;
++				if(VRPalmMatrix(lHelp, mtxPalm))
++				{
++					cVector3f vRod = cMath_MatrixMul3x3(mtxPalm, cVector3f(0.0f, 0.866f, -0.5f)); // (the fist's line, as VRHoldSetBar has it)
++					if(cMath_Vector3Dot(vRod, vBar) < 0.0f) mfVRWheelHelpBarWay = -1.0f;
++				}
++			}
++			vBar = vBar * mfVRWheelHelpBarWay;
++		}
++		cScript_SetGlobalVarInt("BunkerVR_DoorHand2", lHelp + 1);
++		cScript_SetGlobalVarVector3f("BunkerVR_DoorGrip2", vSpot);
++		cScript_SetGlobalVarVector3f("BunkerVR_DoorGripAxis2", vBar);
++		cScript_SetGlobalVarVector3f("BunkerVR_DoorGripOut2", vOut);
++		avHand = vPalm;
++		avSpot = vSpot;
++		return true;
++	}
++
++	// BunkerVR: no other hand on the wheel.
++	void VRClearWheelHelp()
++	{
++		mlVRWheelHelp = -1;
++		cScript_SetGlobalVarInt("BunkerVR_DoorHand2", 0);
++	}
++
+=10
++		mlVRWheelHelp = -1; // BunkerVR: no other hand on the wheel yet...
++		mbVRWheelHelpSqueezeWas = true; // ...and a squeeze already going on doesn't count as one starting
+=127
++		mlVRWheelHelp = -1; // BunkerVR: no other hand on the wheel (the hands' variables are cleared with the hold: VRHoldClear)
+=119
 +			// BunkerVR: held by a VR hand, turned by it (see VRTurnByHand).
 +			// Doors have their own version, in their own Update.
 +			int lVRHand = 1;
@@ -107,5 +252,15 @@ to cfbfda519644827955fe762db2db25c4fe8cb78ecd50e122fdeb7340cc1d5fab 32108
 +				VRTurnByHand(pBody, pJoint, lVRHand, vVRPalm, afTimeStep);
 +				return;
 +			}
++
+=583
+-1
++
++	// BunkerVR: the other hand on a wheel's rim (see VRUpdateWheelHelp).
++	[nosave] int mlVRWheelHelp = -1;							// which (0 left, 1 right; -1 none)
++	[nosave] bool mbVRWheelHelpSqueezeWas = true;				// was it squeezing for its own hold at the last update?
++	[nosave] cVector3f mvVRWheelHelpOnBody = cVector3f(0.0f);	// its spot, in the wheel's own frame
++	[nosave] float mfVRWheelHelpApart = 0.0f;					// how long it has been pulled off its spot (seconds)
++	[nosave] float mfVRWheelHelpBarWay = 0.0f;					// the way it lies along the rim (1 or -1; 0 not yet found)
 +
 end

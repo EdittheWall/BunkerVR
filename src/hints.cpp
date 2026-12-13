@@ -29,7 +29,9 @@ static const HintInfo kHints[] = {
     { "dogtag",       "Grip: Take, then turn it to read",    kHintUseSqueeze, 0.07f },
     { "ladder",       "Grip: Climb on",                      kHintUseSqueeze, 0.07f },
     { "ladder_climb", "Grip a rung and pull: Climb",         kHintUseTold,    0.07f }, // on the ladder, hand over hand (the stick also climbs)
-    { "map",          "Grip: Add it to your map",            kHintUseSqueeze, 0.07f }, // the wall maps
+    { "ledge",        "Grip the edge: Hold on",              kHintUseSqueeze, 0.07f }, // an empty hand near a ledge's edge (PlayerBodyHandler.hps VRUpdateLedges)
+    { "ledge_climb",  "Pull down, or stick up: Climb up",    kHintUseTold,    0.07f }, // holding or hanging at a ledge (PlayerState_ClimbLedge.hps)
+    { "map",          "Look: Add it to your map",            kHintUseSqueeze, 0.07f }, // a wall map still to be found (by looking at it a moment, Area_Zoom.hps VRUpdateLook; a squeeze in it does it too)
     { "exit",         "Grip: Go through",                    kHintUseSqueeze, 0.07f },
     { "throw",        "Swing and let go: Throw",             kHintUseTold,    0.08f }, // told as a thing is thrown (the mod's or the scripts')
     { "lock_touch",   "Fingertip: Touch a wheel",            kHintUseTold,    0.06f }, // a number lock

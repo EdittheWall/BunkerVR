@@ -1,0 +1,73 @@
+BunkerVR patch 1
+file script/custom/props/Prop_Lighter.hps
+from e01386b702c744e102130a03527f9640a51ceffb3ab96a0136806216b05d8cc7 6774
+to c1742574761af9a3d61e06246c277da82154ad9cd941e29eaab83e712acfd71e 10420
+=4
++#include "custom/helpers/helper_bunkervr_flame.hps" // BunkerVR: the flame and its light follow the hand (OnVariableUpdate)
+=16
++// BunkerVR: in the headset the lights go with the leaning flame (OnVariableUpdate): the flame's own small light this
++// far up the flame from its foot (meters)...
++const float gfLighter_VRFlameLightUp = 0.025f;
++// ...and the main light, which lights the room, this far up it and this far towards the eyes (as the lighter's own file
++// has it above and before the flame).
++const float gfLighter_VRMainLightUp = 0.075f;
++const float gfLighter_VRMainLightToEyes = 0.05f;
++
+=100
++	// BunkerVR: how the flame stands, for the body script's test command 127 (the global string BunkerVR_LighterSay).
++	void _Global_VRFlameSay()
++	{
++		cBillboard@ pFlame = mBaseObj.GetBillboard(0);
++		iLight@ pFlameLight = mBaseObj.GetLightFromName("Light_Flame");
++		iLight@ pMain = mBaseObj.GetLightFromName("Light_Main");
++		cVector3f vFoot = pFlame !is null ? pFlame.GetWorldMatrix().GetTranslation() : cVector3f(0.f);
++		cVector3f vLean = mVRFlame.mvLean;
++		cScript_SetGlobalVarString("BunkerVR_LighterSay", "the flame " + (mState == eLighterState_Lit ? "lit" : "out") +
++			", leaning " + int(cMath_ToDeg(mVRFlame.Tilt()) + 0.5f) + " degrees towards (" + int(vLean.x * 100.f) + " " + int(vLean.z * 100.f) +
++			"), its foot moving " + int(mVRFlame.Speed() * 100.f + 0.5f) + " cm/s at (" + int(vFoot.x * 100.f) + " " + int(vFoot.y * 100.f) + " " + int(vFoot.z * 100.f) +
++			"); its light " + (pFlameLight !is null ? int((pFlameLight.GetWorldPosition() - vFoot).Length() * 1000.f + 0.5f) + " mm" : "none") +
++			" from the foot, the main light " + (pMain !is null ? int((pMain.GetWorldPosition() - vFoot).Length() * 1000.f + 0.5f) + " mm" : "none") +
++			", the main light's rise " + (pMain !is null ? int((pMain.GetWorldPosition().y - vFoot.y) * 1000.f) + " mm" : "-") +
++			"; drawn rolled " + int(cMath_ToDeg(mVRFlame.RollSeenFrom(cLux_GetPlayer().GetCamera()))) + " degrees");
++	}
++
++	//------------------------------------------------------------
++
+=48
++		// BunkerVR: in the headset the flame leans as a real one does when the hand moves the lighter (it trails the
++		// swing and rises again when still: cBunkerVR_Flame), not with the view's turn, and its two lights are carried
++		// along it, so the light swings with the flame. The view's turn still plays the lighter's movement sound.
++		if (cVR_Active())
++		{
++			cMatrixf mtxFlame = pFlame.GetWorldMatrix();
++			cVector3f vFoot = mtxFlame.GetTranslation();
++			mVRFlame.Update(vFoot, afDeltaTime);
++
++			cMatrixf mtxRot = pCam.GetMatrix().GetRotation();
++			mtxRot = cMath_MatrixMul(mtxRot, cMath_MatrixRotateZ(mVRFlame.RollSeenFrom(pCam)));
++			mtxFlame.SetRotation(mtxRot);
++			pFlame.SetWorldMatrix(mtxFlame);
++
++			VRPlaceLight("Light_Flame", vFoot + mVRFlame.mvLean * gfLighter_VRFlameLightUp);
++			cVector3f vToEyes = cMath_Vector3Normalize(pCam.GetPosition() - vFoot);
++			VRPlaceLight("Light_Main", vFoot + mVRFlame.mvLean * gfLighter_VRMainLightUp + vToEyes * gfLighter_VRMainLightToEyes);
++
++			float fCamYaw = pCam.GetYaw();
++			fYawDiff = (fCamYaw - mfPrevCamYaw);
++			mfPrevCamYaw = fCamYaw;
++		}
++		else
+=50
++	// BunkerVR: one of the lighter's lights (by its name in its file) put at avAt in the world.
++	void VRPlaceLight(const tString &in asName, const cVector3f &in avAt)
++	{
++		iLight@ pLight = mBaseObj.GetLightFromName(asName);
++		if (pLight is null) return;
++		pLight.SetWorldPosition(avAt);
++	}
++
++	//------------------------------------------------------------
++
+=22
++	[nosave] cBunkerVR_Flame mVRFlame; // BunkerVR: the flame as the hand moves it (in the headset)
+end

@@ -1,0 +1,213 @@
+#include "player/Player_Types.hps" // (ePlayerState_ClimbLedge)
+
+// BunkerVR: the ledges a player can climb by hand (PlayerState_ClimbLedge.hps,
+// its VR part). A map lists each ledge in a slot of its own (0 to
+// glBunkerVR_LedgeSlots - 1): the two ends of its edge (avA, avB: on the line
+// where the top meets the face, at the top's height) and the way out of its
+// face (avOut: level, away from the top, towards a climber below it). The body
+// script watches the hands and the jumps at each listed ledge
+// (PlayerBodyHandler.hps VRUpdateLedges). A ledge that moves is listed again
+// each update; BunkerVR_LedgeClear takes one off. The list is emptied as each
+// map is entered (PlayerBodyHandler.hps OnMapEnter), so a map lists its ledges
+// after that: from a timer started in its OnEnter.
+
+//------------------------------------------------------------
+
+const int glBunkerVR_LedgeSlots = 4;
+
+// Shared by the climb (PlayerState_ClimbLedge.hps) and the body script that
+// starts it (PlayerBodyHandler.hps VRUpdateLedges). Distances in the game's meters.
+const float gfBunkerVR_LedgeGripPress = 0.6f;	// a hand takes hold with its grip squeezed this far (as the ladder's rungs)...
+const float gfBunkerVR_LedgeGripLetGo = 0.35f;	// ...and lets go when it opens this far
+const float gfBunkerVR_LedgeReach = 0.2f;		// a hand takes hold within this of the edge (the hand as drawn or the real one, whichever is nearer: 12 cm was a small target)
+const float gfBunkerVR_LedgeEndMargin = 0.06f;	// a hand holds at least this far in from the edge's ends
+const float gfBunkerVR_LedgeOverHead = 0.25f;	// over the top once the eyes are this far above the edge
+const float gfBunkerVR_LedgeHangBelow = 0.4f;	// caught after a jump: the eyes this far below the edge
+const float gfBunkerVR_LedgeDropTo = 0.6f;		// both hands let go: back to play with a floor this near below the feet; farther, hanging
+
+void BunkerVR_LedgeSet(int alSlot, const cVector3f &in avA, const cVector3f &in avB, const cVector3f &in avOut)
+{
+	if(alSlot < 0 || alSlot >= glBunkerVR_LedgeSlots) return;
+	cVector3f vOut = cVector3f(avOut.x, 0.0f, avOut.z);
+	if(vOut.Length() < 0.01f) return;
+	vOut.Normalize();
+	cScript_SetGlobalVarVector3f("BunkerVR_Ledge" + alSlot + "A", avA);
+	cScript_SetGlobalVarVector3f("BunkerVR_Ledge" + alSlot + "B", avB);
+	cScript_SetGlobalVarVector3f("BunkerVR_Ledge" + alSlot + "Out", vOut);
+	cScript_SetGlobalVarBool("BunkerVR_Ledge" + alSlot + "On", true);
+}
+
+void BunkerVR_LedgeClear(int alSlot)
+{
+	if(alSlot < 0 || alSlot >= glBunkerVR_LedgeSlots) return;
+	cScript_SetGlobalVarBool("BunkerVR_Ledge" + alSlot + "On", false);
+}
+
+void BunkerVR_LedgeClearAll()
+{
+	for(int i = 0; i < glBunkerVR_LedgeSlots; ++i) BunkerVR_LedgeClear(i);
+}
+
+// Is a ledge listed in this slot? Its edge and the way out of its face, if so.
+bool BunkerVR_LedgeGet(int alSlot, cVector3f &out avA, cVector3f &out avB, cVector3f &out avOut)
+{
+	avA = cVector3f(0.0f);
+	avB = cVector3f(0.0f);
+	avOut = cVector3f(0.0f);
+	if(alSlot < 0 || alSlot >= glBunkerVR_LedgeSlots) return false;
+	if(cScript_GetGlobalVarBool("BunkerVR_Ledge" + alSlot + "On") == false) return false;
+	avA = cScript_GetGlobalVarVector3f("BunkerVR_Ledge" + alSlot + "A");
+	avB = cScript_GetGlobalVarVector3f("BunkerVR_Ledge" + alSlot + "B");
+	avOut = cScript_GetGlobalVarVector3f("BunkerVR_Ledge" + alSlot + "Out");
+	return avOut.Length() > 0.5f;
+}
+
+// The climb by hand begins (PlayerState_ClimbLedge.hps VRSetupHandClimb takes
+// this data): the ledge's edge and the way out of its face, the hand that took
+// hold (0 left, 1 right; -1: a jump caught below the edge, put hanging there in
+// a blink) and where on the edge it holds.
+void BunkerVR_LedgeEnter(const cVector3f &in avA, const cVector3f &in avB, const cVector3f &in avOut, int alHand, const cVector3f &in avGrip)
+{
+	cScript_SetGlobalArgVector3f(0, avA);
+	cScript_SetGlobalArgVector3f(1, avB);
+	cScript_SetGlobalArgVector3f(2, avOut);
+	cScript_SetGlobalArgInt(3, alHand);
+	cScript_SetGlobalArgVector3f(4, avGrip);
+	cScript_RunGlobalFunc("State_ClimbLedge", "", "VRSetupHandClimb");
+	cLux_GetPlayer().ChangeState(ePlayerState_ClimbLedge);
+}
+
+// How far along the line from avFrom (avDir, at most afLength) the first body
+// is that is not a character nor one of avSkip's entities' bodies (a broken
+// bridge fallen or hanging, a blocker); -1 for none.
+float BunkerVR_LedgeRayAlong(const cVector3f &in avFrom, const cVector3f &in avDir, float afLength, array<iLuxEntity@> &in avSkip)
+{
+	float fGone = 0.0f;
+	for(int i = 0; i < 12; ++i)
+	{
+		float fLeft = afLength - fGone;
+		if(fLeft <= 0.0f) return -1.0f;
+		float fHit = 0.0f;
+		cVector3f vNormal = cVector3f(0.0f);
+		iPhysicsBody@ pHit = cLux_GetClosestBody(avFrom + avDir * fGone, avDir, fLeft, fHit, vNormal);
+		if(pHit is null) return -1.0f;
+		bool bPass = pHit.IsCharacter();
+		for(uint k = 0; k < avSkip.length() && bPass == false; ++k)
+		{
+			iLuxEntity@ pSkip = avSkip[k];
+			if(pSkip is null) continue;
+			for(int b = 0; b < pSkip.GetBodyNum() && bPass == false; ++b)
+			{
+				iPhysicsBody@ pBody = pSkip.GetBody(b);
+				if(pBody !is null && pBody.GetID() == pHit.GetID()) bPass = true;
+			}
+		}
+		if(bPass == false) return fGone + fHit;
+		fGone += fHit + 0.01f;
+	}
+	return -1.0f;
+}
+
+// Is there solid floor within afMost below avFeet (from 10 cm above them)? Its height, if so. Solid: a body that does
+// not move (no mass: the level's floors and fixed things), never a loose thing, a character or a broken bridge hanging
+// below an edge, which a player let go of over it would fall past. For where the climb catches a jump and where both
+// hands let go.
+bool BunkerVR_LedgeSolidFloorBelow(const cVector3f &in avFeet, float afMost, float &out afFloorY)
+{
+	afFloorY = 0.0f;
+	cVector3f vFrom = avFeet + cVector3f(0.0f, 0.1f, 0.0f);
+	float fLength = afMost + 0.1f;
+	float fGone = 0.0f;
+	for(int i = 0; i < 12; ++i)
+	{
+		if(fGone >= fLength) return false;
+		float fHit = 0.0f;
+		cVector3f vNormal = cVector3f(0.0f);
+		iPhysicsBody@ pHit = cLux_GetClosestBody(vFrom - cVector3f(0.0f, fGone, 0.0f), cVector3f(0.0f, -1.0f, 0.0f), fLength - fGone, fHit, vNormal);
+		if(pHit is null) return false;
+		if(pHit.IsCharacter() == false && pHit.GetMass() <= 0.0f)
+		{
+			afFloorY = vFrom.y - fGone - fHit;
+			return true;
+		}
+		fGone += fHit + 0.01f;
+	}
+	return false;
+}
+
+// The height of the floor below avAt (a ray down from afAbove above it, afAbove + afBelow long, avSkip's bodies
+// passed), or -9999 for none.
+float BunkerVR_LedgeFloorAt(const cVector3f &in avAt, float afAbove, float afBelow, array<iLuxEntity@> &in avSkip)
+{
+	cVector3f vFrom = avAt + cVector3f(0.0f, afAbove, 0.0f);
+	float fHit = BunkerVR_LedgeRayAlong(vFrom, cVector3f(0.0f, -1.0f, 0.0f), afAbove + afBelow, avSkip);
+	return fHit < 0.0f ? -9999.0f : vFrom.y - fHit;
+}
+
+// A ledge measured where a walkable top ends: avEnd at the top's end (near its height), avIn level, pointing into
+// the top. From the floor gfBunkerVR_LedgeMeasureIn in from avEnd, outwards in 5 cm steps, following the top as it
+// slopes: its edge is the last point whose floor is within gfBunkerVR_LedgeStepMost of the step before (at most 30 cm
+// past avEnd), at that floor's height. (Each step held to the height 50 cm in, a sloping bridge's end was taken
+// some 20 cm short of where it really ends.) Its ends: along the edge, 10 cm in from it, out to each side in 5 cm
+// steps while the floor is within 10 cm of the edge's height, at most afHalfMost from the middle. False where there is
+// no floor in from avEnd, or the edge is narrower than 30 cm. Rays pass avSkip's bodies.
+const float gfBunkerVR_LedgeMeasureIn = 0.5f;
+const float gfBunkerVR_LedgeStepMost = 0.1f;
+
+bool BunkerVR_LedgeMeasure(const cVector3f &in avEnd, const cVector3f &in avIn, array<iLuxEntity@> &in avSkip, float afHalfMost,
+						   cVector3f &out avA, cVector3f &out avB)
+{
+	avA = cVector3f(0.0f);
+	avB = cVector3f(0.0f);
+	cVector3f vIn = cVector3f(avIn.x, 0.0f, avIn.z);
+	if(vIn.Length() < 0.01f) return false;
+	vIn.Normalize();
+	float fTop = BunkerVR_LedgeFloorAt(avEnd + vIn * gfBunkerVR_LedgeMeasureIn, 1.0f, 1.0f, avSkip);
+	if(fTop < -9000.0f) return false;
+	float fEdge = -999.0f;
+	float fEdgeY = fTop;
+	float fLast = fTop;
+	for(int k = int(gfBunkerVR_LedgeMeasureIn * 100.0f + 0.5f); k >= -30; k -= 5)
+	{
+		float fAt = float(k) / 100.0f;
+		float fFloor = BunkerVR_LedgeFloorAt(avEnd + vIn * fAt, 1.0f, 1.0f, avSkip);
+		if(fFloor < -9000.0f || cMath_Abs(fFloor - fLast) >= gfBunkerVR_LedgeStepMost) break;
+		fEdge = fAt;
+		fEdgeY = fFloor;
+		fLast = fFloor;
+	}
+	if(fEdge < -900.0f) return false;
+	cVector3f vEdge = avEnd + vIn * fEdge;
+	vEdge.y = fEdgeY;
+	cVector3f vAcross = cVector3f(-vIn.z, 0.0f, vIn.x);
+	array<float> vReach = {0.0f, 0.0f};
+	for(int s = 0; s < 2; ++s)
+	{
+		float fSide = s == 0 ? 1.0f : -1.0f;
+		for(int k = 5; k <= int(afHalfMost * 100.0f + 0.5f); k += 5)
+		{
+			float fAt = float(k) / 100.0f;
+			float fFloor = BunkerVR_LedgeFloorAt(vEdge + vIn * 0.1f + vAcross * (fSide * fAt), 1.0f, 1.0f, avSkip);
+			if(fFloor < -9000.0f || cMath_Abs(fFloor - fEdgeY) >= 0.1f) break;
+			vReach[s] = fAt;
+		}
+	}
+	if(vReach[0] + vReach[1] < 0.3f) return false;
+	avA = vEdge + vAcross * vReach[0];
+	avB = vEdge - vAcross * vReach[1];
+	return true;
+}
+
+// The point of the edge from avA to avB nearest avPoint, kept afMargin in from
+// its ends where the edge is long enough (the middle where it isn't).
+cVector3f BunkerVR_LedgeNearest(const cVector3f &in avA, const cVector3f &in avB, const cVector3f &in avPoint, float afMargin)
+{
+	cVector3f vAlong = avB - avA;
+	float fLength = vAlong.Length();
+	if(fLength < 0.001f) return avA;
+	vAlong = vAlong / fLength;
+	float fAt = cMath_Vector3Dot(avPoint - avA, vAlong);
+	if(fLength <= afMargin * 2.0f) fAt = fLength * 0.5f;
+	else fAt = cMath_Clamp(fAt, afMargin, fLength - afMargin);
+	return avA + vAlong * fAt;
+}

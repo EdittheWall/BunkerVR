@@ -1,0 +1,74 @@
+BunkerVR patch 1
+file maps/arena/arena.hps
+from 3f35e4bf03206977099424f5a88fd186aae0a22147465b7ae6ebb18f7990ef54 128828
+to f45132505b223f25553d393c0d7630b7088b71934ecd575862743e24c86d576c 132478
+=20
++#include "custom/helpers/helper_bunkervr_ledge.hps" // BunkerVR: the broken bridges' ledges, climbed by hand in VR
+=1898
++			if (cVR_Active() && pCharBody.IsOnGround()) BunkerVR_LedgeClear(0); // BunkerVR: on the ground, no ledge listed (VRListClimbLedge)
+=65
++			///////////////////////
++			// BunkerVR: in VR this ledge is climbed by hand, never by the scene below (VRListClimbLedge).
++			if (cVR_Active())
++			{
++				VRListClimbLedge(vLedgePos, vLedgeDir, fMinDistSqr < 1000.f * 1000.f);
++				return;
++			}
++
+=24
++		// BunkerVR: in VR the broken bridge's end nearest the player (avEnd: a platform's edge at a hinge, or a
++		// standing half's tip; avIn level, into the platform or along the standing half) is a ledge for the climb by
++		// hand (PlayerState_ClimbLedge.hps), listed in slot 0 for the body script (helper_bunkervr_ledge.hps), which
++		// catches a jump falling short below it as the scene above would (in the air, its point 0.7 m in and 0.15 m
++		// up in front of the face within 1.7 m, the feet more than 1 m below that), and lets the hands take its edge.
++		// The ledge as it really stands is measured once for each end (BunkerVR_LedgeMeasure: the floor 0.5 m in, its
++		// edge, its width, at most 1 m either side; rays pass the broken bridges, their walls and the blockers), and
++		// again when another bridge breaks. Nothing is listed where there is no floor there.
++		void VRListClimbLedge(const cVector3f &in avEnd, const cVector3f &in avIn, bool abFound)
++		{
++			if (abFound == false)
++			{
++				BunkerVR_LedgeClear(0);
++				return;
++			}
++			if (mbVRLedgeMeasured == false || (mvVRLedgeEnd - avEnd).Length() > 0.01f || mlVRLedgeBroken != int(mvDestroyedBridgeDataIds.size()))
++			{
++				mbVRLedgeMeasured = true;
++				mvVRLedgeEnd = avEnd;
++				mlVRLedgeBroken = int(mvDestroyedBridgeDataIds.size());
++				array<iLuxEntity@> vSkip;
++				for (uint i = 0; i < mvDestroyedBridgeDataIds.size(); ++i)
++				{
++					cBridgeData@ pData = mvBridgeData[mvDestroyedBridgeDataIds[i]];
++					if (pData is null) continue;
++					iLuxEntity@ pBroken = Map_GetEntity(pData.msName, eLuxEntityType_Prop);
++					if (pBroken !is null) vSkip.push_back(pBroken);
++				}
++				array<iLuxEntity@> vMore;
++				Map_GetEntityArray("Bridge_Wall_*", vMore, eLuxEntityType_Prop);
++				for (uint i = 0; i < vMore.size(); ++i) vSkip.push_back(vMore[i]);
++				vMore.resize(0);
++				Map_GetEntityArray("BridgeBlocker_*", vMore, eLuxEntityType_Prop);
++				for (uint i = 0; i < vMore.size(); ++i) vSkip.push_back(vMore[i]);
++				mbVRLedgeOk = BunkerVR_LedgeMeasure(avEnd, avIn, vSkip, 1.0f, mvVRLedgeA, mvVRLedgeB);
++				mvVRLedgeOut = cVector3f(-avIn.x, 0.0f, -avIn.z);
++				cVector3f vMiddle = (mvVRLedgeA + mvVRLedgeB) * 0.5f;
++				Log("BunkerVR ledge: the Arena's ledge at " + avEnd.x + " " + avEnd.y + " " + avEnd.z + (mbVRLedgeOk ?
++					": its edge " + int(cMath_Vector3Dot(vMiddle - avEnd, avIn) * 100.0f) + " cm in from the bridge's end, " +
++					int((mvVRLedgeB - mvVRLedgeA).Length() * 100.0f + 0.5f) + " cm wide, its top at " + mvVRLedgeA.y : ": no floor there, not listed") + "\n");
++			}
++			if (mbVRLedgeOk) BunkerVR_LedgeSet(0, mvVRLedgeA, mvVRLedgeB, mvVRLedgeOut);
++			else BunkerVR_LedgeClear(0);
++		}
++
++		[nosave] bool mbVRLedgeMeasured = false;	// BunkerVR: VRListClimbLedge's ledge, measured for the end at mvVRLedgeEnd...
++		[nosave] cVector3f mvVRLedgeEnd;
++		[nosave] int mlVRLedgeBroken = 0;		// ...with this many bridge halves broken
++		[nosave] bool mbVRLedgeOk = false;
++		[nosave] cVector3f mvVRLedgeA;
++		[nosave] cVector3f mvVRLedgeB;
++		[nosave] cVector3f mvVRLedgeOut;
++
++		//-------------------------------------------------------
++
+end

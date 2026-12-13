@@ -14,6 +14,7 @@
 #include "import_hook.h"
 #include "log.h"
 #include "pattern.h"
+#include "resolution.h"
 #include "settings.h"
 #include "sight.h"
 #include "testlist.h"
@@ -39,6 +40,12 @@
 static const char* kRegisterLuxGlobalsPattern =
     "48 89 5C 24 10 48 89 74 24 18 55 57 41 56 48 8D AC 24 90 72 FF FF B8 70 8E 00 00 E8 ?? ?? ?? ?? "
     "48 2B E0 48 8B F9 48 8B 41 30 48 89 05";
+// The same function in the exe's build without Steam (AmnesiaTheBunker_NoSteam.exe, also the Epic and GOG copies):
+// it registers the same functions but Steam's, with other registers; the handler is still its first argument and
+// its script system still at +0x30.
+static const char* kRegisterLuxGlobalsPatternNoSteam =
+    "48 89 5C 24 18 48 89 74 24 20 55 41 56 41 57 48 8D AC 24 80 72 FF FF B8 80 8E 00 00 E8 ?? ?? ?? ?? "
+    "48 2B E0 48 8B 41 30 48 8B F1 48 8D 0D";
 static const int kHandlerScriptSystem = 0x30;
 static const int kScriptSystemEngine = 0x80;
 static const int kSlotRegisterGlobalFunction = 10;
@@ -60,9 +67,11 @@ typedef int (*RegisterGlobalFunctionFn)(void* engine, const char* declaration, c
 typedef unsigned (*GetGlobalFunctionCountFn)(void* engine);
 typedef unsigned long long (*RegisterLuxGlobalsFn)(void* handler); // (what it gives back, if anything, is passed on as it is)
 typedef bool (*SteamApiInitFn)();
+typedef int (*SdlInitFn)(unsigned flags);
 
 static RegisterLuxGlobalsFn g_realRegisterLuxGlobals = nullptr;
 static SteamApiInitFn g_realSteamApiInit = nullptr;
+static SdlInitFn g_realSdlInit = nullptr;
 static void* g_registeredEngine = nullptr; // the engine the mod's functions are in (added once per engine)
 
 // ---------------------------------------------------------------------------
@@ -163,20 +172,6 @@ static void ScriptInterfaceRoom(float distance)
         Log("SCRIPT FUNCTIONS: the room in front of the interface's pieces was first said by the direct line (cVR_InterfaceRoom %.2f).", distance);
     }
     VrSetInterfaceRoom(distance);
-}
-
-// void cVR_PanelFocus(float afAcross, float afDown): the sketchbook reports, every frame a photo is open in the
-// inventory, where its middle is in the interface's picture (fractions of it across and down): the mod puts that in
-// front instead of the book's middle (VrSetPanelFocus, SketchbookUIHandler.hps DoPhotosPage).
-static void ScriptPanelFocus(float across, float down)
-{
-    static bool logged = false;
-    if (!logged)
-    {
-        logged = true;
-        Log("SCRIPT FUNCTIONS: a point of the interface to be put in front was first said by the direct line (cVR_PanelFocus %.3f, %.3f).", across, down);
-    }
-    VrSetPanelFocus(across, down);
 }
 
 // bool cVR_OtherHandWaits(): is the left hand waiting for the game's interact
@@ -448,6 +443,20 @@ static void ScriptLeftAtWork()
     VrLeftAtWork();
 }
 
+// void cVR_PinOut(): the body script says the left hand has drawn the pin of the
+// grenade in the right hand all the way out (VRUpdateGrenadePin in
+// PlayerBodyHandler.hps): the grenade is live (VrPinOut).
+static void ScriptPinOut()
+{
+    static bool logged = false;
+    if (!logged)
+    {
+        logged = true;
+        Log("SCRIPT FUNCTIONS: a grenade's pin was first said to be out by the direct line (cVR_PinOut).");
+    }
+    VrPinOut();
+}
+
 // void cVR_LeftAtPump(bool abAt): the shotgun's script reports, every update
 // while the shotgun is held (Prop_Shotgun.hps): is the left palm at
 // its fore-end? A left squeeze there then takes the pump (VrLeftAtPump).
@@ -634,6 +643,14 @@ static bool ScriptRunning()
     return VrModOn();
 }
 
+// bool cVR_PictureSizeApply(): asked by the menu script while a menu is up: true when the game's settings should be
+// applied once now (VRApplyUserConfig), so that the engine makes its pictures at the size the headset needs, or at
+// the game's own size again (ResolutionApplyWanted).
+static bool ScriptPictureSizeApply()
+{
+    return ResolutionApplyWanted();
+}
+
 // void cVR_LetGoOfReady(): the body script has the mod let go of the item kept ready in the right hand for half a
 // second, so the game goes back to its normal state (the lantern switched with an item in hand: VrLetGoOfReadyItem).
 static void ScriptLetGoOfReady()
@@ -686,7 +703,6 @@ static const ScriptFunction kFunctions[] = {
     { "void cVR_InterfaceInPieces(bool abInPlay)", (void*)&ScriptInterfaceInPieces },
     { "void cVR_StorageBoxAt(float afAngle, float afDistance, float afHeight)", (void*)&ScriptStorageBoxAt },
     { "void cVR_InterfaceRoom(float afDistance)", (void*)&ScriptInterfaceRoom },
-    { "void cVR_PanelFocus(float afAcross, float afDown)", (void*)&ScriptPanelFocus },
     { "bool cVR_OtherHandWaits()", (void*)&ScriptOtherHandWaits },
     { "void cVR_MenuRoom(float afCameraAboveFloor)", (void*)&ScriptMenuRoom },
     { "bool cVR_JumpWanted()", (void*)&ScriptJumpWanted },
@@ -729,6 +745,8 @@ static const ScriptFunction kFunctions[] = {
     { "bool cVR_QuitAsked()", (void*)&ScriptQuitAsked },
     { "void cVR_LeftLetsGoOfGun()", (void*)&ScriptLeftLetsGoOfGun },
     { "void cVR_KeyBound(const tString &in asAction, const tString &in asPrimary, const tString &in asSecondary)", (void*)&ScriptKeyBound },
+    { "void cVR_PinOut()", (void*)&ScriptPinOut },
+    { "bool cVR_PictureSizeApply()", (void*)&ScriptPictureSizeApply },
 };
 
 // ---------------------------------------------------------------------------
@@ -791,36 +809,59 @@ static unsigned long long HookedRegisterLuxGlobals(void* handler)
     return result;
 }
 
-// The game's main calls SteamAPI_Init first, on its own thread, before it
-// sets up its scripts: the hook on the registering function goes in here.
-static bool HookedSteamApiInit()
+// The hook on the registering function, put in once, on the game's own thread, before it sets up its scripts:
+// found by the Steam build's pattern or, where that finds nothing, by the build without Steam's.
+static void HookRegisterLuxGlobals()
 {
     static bool done = false;
-    if (!done)
+    if (done) return;
+    done = true;
+    HMODULE game = GetModuleHandleW(nullptr);
+    int matches = 0;
+    void* target = FindPattern(game, kRegisterLuxGlobalsPattern, &matches);
+    if (matches == 0)
     {
-        done = true;
-        HMODULE game = GetModuleHandleW(nullptr);
-        int matches = 0;
-        void* target = FindPattern(game, kRegisterLuxGlobalsPattern, &matches);
-        if (matches != 1)
+        int otherMatches = 0;
+        void* other = FindPattern(game, kRegisterLuxGlobalsPatternNoSteam, &otherMatches);
+        if (otherMatches == 1)
         {
-            Log("SCRIPT FUNCTIONS ERROR: expected to find the game's cLux_ registering function exactly once, found it %d times. "
-                "The game may have been updated; the mod's script functions are not added.", matches);
-        }
-        else
-        {
-            MH_STATUS status = MH_Initialize();
-            if (status == MH_OK || status == MH_ERROR_ALREADY_INITIALIZED)
-                status = MH_CreateHook(target, (LPVOID)HookedRegisterLuxGlobals, (LPVOID*)&g_realRegisterLuxGlobals);
-            if (status == MH_OK) status = MH_EnableHook(target);
-            if (status == MH_OK)
-                Log("SCRIPT FUNCTIONS: hooked the game's cLux_ registering function at exe+0x%llX.",
-                    (unsigned long long)((char*)target - (char*)game));
-            else
-                Log("SCRIPT FUNCTIONS ERROR: could not hook the game's cLux_ registering function: %s", MH_StatusToString(status));
+            target = other;
+            matches = 1;
+            Log("SCRIPT FUNCTIONS: the game's cLux_ registering function found by the pattern of the exe's build without Steam "
+                "(the Epic and GOG copies).");
         }
     }
+    if (matches != 1)
+    {
+        Log("SCRIPT FUNCTIONS ERROR: expected to find the game's cLux_ registering function exactly once, found it %d times. "
+            "The game may have been updated; the mod's script functions are not added.", matches);
+        return;
+    }
+    MH_STATUS status = MH_Initialize();
+    if (status == MH_OK || status == MH_ERROR_ALREADY_INITIALIZED)
+        status = MH_CreateHook(target, (LPVOID)HookedRegisterLuxGlobals, (LPVOID*)&g_realRegisterLuxGlobals);
+    if (status == MH_OK) status = MH_EnableHook(target);
+    if (status == MH_OK)
+        Log("SCRIPT FUNCTIONS: hooked the game's cLux_ registering function at exe+0x%llX.",
+            (unsigned long long)((char*)target - (char*)game));
+    else
+        Log("SCRIPT FUNCTIONS ERROR: could not hook the game's cLux_ registering function: %s", MH_StatusToString(status));
+}
+
+// The Steam build's main calls SteamAPI_Init first, on its own thread, before it sets up its scripts: the hook on
+// the registering function goes in here.
+static bool HookedSteamApiInit()
+{
+    HookRegisterLuxGlobals();
     return g_realSteamApiInit();
+}
+
+// The build without Steam imports no Steam; its main starts SDL, and the hook goes in at that first call instead.
+// (That this comes before the scripts are set up is shown by the log: the "hooked" line before "added".)
+static int HookedSdlInit(unsigned flags)
+{
+    HookRegisterLuxGlobals();
+    return g_realSdlInit(flags);
 }
 
 void InstallScriptFunctions()
@@ -828,6 +869,9 @@ void InstallScriptFunctions()
     HMODULE game = GetModuleHandleW(nullptr);
     if (HookImport(game, "steam_api64.dll", "SteamAPI_Init", (void*)HookedSteamApiInit, (void**)&g_realSteamApiInit))
         Log("SCRIPT FUNCTIONS: waiting for the game to start Steam (then the mod's script functions are added).");
+    else if (HookImport(game, "SDL2.dll", "SDL_Init", (void*)HookedSdlInit, (void**)&g_realSdlInit))
+        Log("SCRIPT FUNCTIONS: the game's exe imports no Steam (its build for Epic and GOG): waiting for it to start SDL "
+            "(then the mod's script functions are added).");
     else
-        Log("SCRIPT FUNCTIONS ERROR: the game does not import SteamAPI_Init; the mod's script functions are not added.");
+        Log("SCRIPT FUNCTIONS ERROR: the game imports neither SteamAPI_Init nor SDL_Init; the mod's script functions are not added.");
 }

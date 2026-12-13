@@ -1,0 +1,37 @@
+// BunkerVR: a wall map found by looking at it (Area_Zoom.hps VRUpdateLook). In the headset the player reads a map on a
+// wall by standing before it and looking at it: the eyes within gfBunkerVR_LookMapNear of its middle (and its own half
+// size), before its face (the side the game's own zoomed view looks from) and not edge-on to it, the view's centre within
+// gfBunkerVR_LookMapAngle of its middle (or within its own size seen from there, for a big map read from near), nothing
+// solid between (a ray from the eyes reaching its face), held gfBunkerVR_LookMapHold: long enough to be reading it, not a
+// glance across it while walking by. (Eye-gaze selection elsewhere takes about a second of looking; a head's direction is
+// coarser than the eyes', and a map is read, not pressed: a little longer.)
+
+const float gfBunkerVR_LookMapNear = 2.5f;		// meters
+const float gfBunkerVR_LookMapAngle = 0.26f;		// radians (15 degrees)
+const float gfBunkerVR_LookMapHold = 1.5f;		// seconds
+const float gfBunkerVR_LookMapCheckEvery = 0.1f;	// looked for this often (seconds: the area's variable update rate)
+const float gfBunkerVR_LookMapFaceOn = 0.34f;		// the eyes at most 70 degrees from straight before its face (the cosine)
+const float gfBunkerVR_LookMapFaceSlack = 0.05f;	// a ray stopped within the map's own half depth and this of its middle has reached its face
+
+// avMid the map's middle, avFront the way its face looks (a unit vector), afHalf half its size across its face,
+// afHalfDepth half its depth.
+bool BunkerVR_LookMapSees(const cVector3f &in avMid, const cVector3f &in avFront, float afHalf, float afHalfDepth)
+{
+	cLuxPlayer@ pPlayer = cLux_GetPlayer();
+	cCamera@ pCam = pPlayer !is null ? pPlayer.GetCamera() : null;
+	if (pCam is null) return false;
+	cVector3f vEyes = pCam.GetPosition();
+	cVector3f vTo = avMid - vEyes;
+	float fDist = vTo.Length();
+	if (fDist < 0.05f || fDist > gfBunkerVR_LookMapNear + afHalf) return false;
+	cVector3f vWay = vTo * (1.0f / fDist);
+	if (cMath_Vector3Dot(vWay, avFront) > -gfBunkerVR_LookMapFaceOn) return false;
+	float fAllowed = cMath_Max(gfBunkerVR_LookMapAngle, cMath_ATan2(afHalf * 0.7f, fDist));
+	if (cMath_Vector3Dot(vWay, pCam.GetForward()) < cMath_Cos(fAllowed)) return false;
+	float fHitAt = 0.0f;
+	cVector3f vNormal = cVector3f(0.0f, 0.0f, 0.0f);
+	iPhysicsBody@ pHit = cLux_GetClosestBody(vEyes, vWay, fDist, fHitAt, vNormal);
+	cScript_SetGlobalVarFloat("BunkerVR_LookMapGap", pHit !is null ? fDist - fHitAt : -1.0f); // (the tests' measure: PlayerBodyHandler.hps script 131)
+	if (pHit !is null && fHitAt < fDist - afHalfDepth - gfBunkerVR_LookMapFaceSlack) return false;
+	return true;
+}

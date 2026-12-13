@@ -1,13 +1,15 @@
 BunkerVR patch 1
 file script/modules/PlayerBodyHandler.hps
 from e3bfe183959e10e4973f8350d62240ce83d26e8d7fcf482351712754acd42861 128394
-to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
+to a0e781c1442362e92cc961eddc6e67f57e3c5561861458e4ef35e163eefb6f26 932420
 =9
 +#include "custom/helpers/helper_bunkervr.hps"
++#include "custom/helpers/helper_bunkervr_reach.hps" // BunkerVR: what stands in the way of the view and the hands
 +#include "custom/helpers/helper_bunkervr_items.hps"
 +#include "custom/helpers/helper_bunkervr_tools.hps"
 +#include "custom/helpers/helper_bunkervr_hints.hps" // BunkerVR: the hints shown on objects
 +#include "custom/helpers/helper_bunkervr_finale_shared.hps" // BunkerVR: the hands-on finale
++#include "custom/helpers/helper_bunkervr_ledge.hps" // BunkerVR: the ledges climbed by hand
 +#include "custom/helpers/helper_props_custom.hps" // (BunkerVR: the gratings' bolts, for the wrench)
 =1
 +#include "base/Base_Types.hps" // (BunkerVR: the rats' "threatened" message, for waving the torch)
@@ -55,6 +57,10 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +const float gfVRBodySlotWait = 1.0f;
 +const float gfVRTakeOverSlack = 0.15f;	// BunkerVR: a hand keeps what the other let go of this much beyond its reach for the thing's size (meters: VRTakeOverFromGrab)
 +const float gfVRFlareCarryWait = 5.0f;	// BunkerVR: a flare carried burning into a new level is lit again if the hand has it back within this long (seconds)
++const float gfVRPinEaseBack = 0.15f;	// BunkerVR: a grenade's pin out, the hand drawn with its finger on the ring eases back onto the real hand in this long (seconds)...
++const float gfVRPinHangRate = 6.0f;	// ...and the pin on the finger swings down to hang from it at this rate (a share a second)
++const int glVRPinHoldTicks = 4;		// BunkerVR: rising ticks in both hands while a grenade's pin holds...
++const float gfVRPinDragTick = 0.006f;	// ...and, given, a light tick each time it has dragged out this much more (meters)
 +const float gfVRFreeHoldReach = 0.42f;
 +const float gfVRFreeHoldMaxMass = 25.0f;
 +const float gfVRFreeHoldMaxThrowSpeed = 14.0f;
@@ -106,8 +112,31 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +// (seconds).
 +const tString gsVRLighterOpenAnim = "lighter_torch_equip";
 +const float gfVRLighterOpenFrom = 0.45f;
-+const float gfVRLighterLightAt = 0.25f;
++const float gfVRLighterLightAt = 0.3f;
 +const float gfVRLighterSettleAt = 0.75f;
++// The right hand works the lighter as the game's own hand does (VRLighterHandMove): on the press, its thumb's flick and
++// strike (tool_lighter_focus_ignite: the thumb out over the lid by 0.3 s, down onto the wheel at 0.5 s, the game's own
++// strike sound at its start), played gfVRLighterStrikeSpeed times as fast, so the thumb comes down on the wheel as the
++// flame comes (gfVRLighterLightAt); on letting go, the same thumb pushing the lid shut (tool_lighter_focus_extinguish,
++// with the game's own sound), the lid snapping shut and the flame going out gfVRLighterShutAt after the release, as the
++// thumb comes down on it. The hand stays where the controller is: only the fingers and the lighter in them move.
++const tString gsVRLighterStrikeArm = "tool_lighter_focus_ignite";
++const tString gsVRLighterShutArm = "tool_lighter_focus_extinguish";
++const float gfVRLighterStrikeSpeed = 1.6f;
++const float gfVRLighterShutSpeed = 1.6f;
++// Let go of, the lid swings shut along the very arc it opened on (gsVRLighterOpenAnim played back from gfVRLighterLidOpenAt,
++// the lid just open, to gfVRLighterOpenFrom, shut), from gfVRLighterLidFrom after the release, over gfVRLighterLidFor, as the
++// thumb comes down on it: then the flame is out (the lid snuffs it).
++const float gfVRLighterLidOpenAt = 0.85f;
++const float gfVRLighterLidFrom = 0.18f;
++const float gfVRLighterLidFor = 0.12f;
++const float gfVRLighterThumbDone = 1.0f;		// (the thumb's part of that animation: its first second, then it is still)
++const float gfVRLighterHandFade = 0.06f;		// the thumb's move comes in over this long (seconds)...
++const float gfVRLighterHandFadeOut = 0.12f;	// ...and goes out over this long at its end
++// The lid's own sounds, as the game's hand plays them with that flick (the lighter's own click is not in the game's sound
++// files): for the left hand's lighter, and a right thumb left as it is.
++const tString gsVRLighterOpenSound = "player/tools/lighter/light";
++const tString gsVRLighterShutSound = "player/tools/lighter/unlight";
 +// The left hand's hold on the game's lighter for the torch's first lighting
 +// (VRUpdateLeftLighterPose): the game's own pose for the molotov.
 +const tString gsVRLeftLighterPose = "tool_molotov_focus_idle_larm";
@@ -247,12 +276,29 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +const float gfVRTrailerLookFurthest = 60.0f;
 +const tString gsVRBeastBodyFile = "bunkervr_test_beast.ent";
 +
-+// BunkerVR: the gun pushing things. How much of the gun counts, measured back
-+// from the muzzle (meters), the fastest it shoves something (m/s), and the
-+// heaviest thing it moves at full strength (kg; heavier things move less).
-+const float gfVRGunLength = 0.24f;
-+const float gfVRGunMaxPushSpeed = 1.5f;
-+const float gfVRGunPushMass = 8.0f;
++// BunkerVR: the gun pushing loose things (VRPushWithGun). How much of each gun
++// counts, back from its muzzle (meters: the part ahead of the hand), and what
++// each weighs (kilograms: a Lebel revolver, a Winchester trench gun): a thing
++// first touched is knocked as by an impact with that much and the gripping
++// hand's gfVRGunHandMass (a bottle flies), the whole blow up to gfVRGunKnockWhole
++// kilograms, less the heavier the thing, none from gfVRGunHeavyMass (a crate, a
++// barrel: resting on the floor, a blow from a hand-held gun barely shifts it;
++// they are moved only as a hand moves them); kept touching, it is pushed with a hand's strength (the
++// arm's push through the gun, as Prop_PlayerBody.hps VRHandBlock's: force,
++// gain of speed, the heavy things' top speed), never faster than gfVRGunMaxPushSpeed
++// (m/s). A touch counts as first after gfVRGunTouchGap seconds without one.
++const float gfVRRevolverLength = 0.24f;
++const float gfVRShotgunLength = 0.65f;
++const float gfVRRevolverMass = 0.85f;
++const float gfVRShotgunMass = 3.6f;
++const float gfVRGunHandMass = 1.0f;
++const float gfVRGunMaxPushSpeed = 4.0f;
++const float gfVRGunTouchGap = 0.25f;
++const float gfVRGunPushForce = 25.0f;
++const float gfVRGunPushAccel = 20.0f;
++const float gfVRGunHeavyMass = 10.0f; // (as the hand's gfVRHandHeavyMass: the most the player's own body shoves)
++const float gfVRGunKnockReach = 0.045f;	// (a thing within this past the muzzle (m) is touched by it: the gun now rests against it, short of it by its ball)
++const float gfVRGunKnockWhole = 2.0f;
 +// BunkerVR: the mod says whether a turn by the body script (VRDoSnapTurn) is
 +// a snap turn, a jump of the view, or a step of a smooth turn (see
 +// "BunkerVR_ViewJumpTime"). A step bigger than this (radians, about 29
@@ -314,6 +360,9 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +// ...by at most this much in one update (less than the body's half width,
 +// 28 cm, so that the fit check also catches anything thin on the way).
 +const float gfVRFollowStep = 0.15f;
++// BunkerVR: the body's follow of the head takes ground within this of where it would stand as ground under it (a grating's
++// holes, a crack: VRGroundUnder; meters).
++const float gfVRGroundGapMost = 0.05f;
 +const float gfVRFollowStepUpMost = 0.35f;	// BunkerVR: following the head up a stair: the feet raised by at most this (meters; the game's step height, if lower)
 +// BunkerVR: playing standing, while the game has the eyes lowered (its crouch by the stick, a crawl), the view is
 +// kept at least this far over the feet (game meters; VRUpdateDuckLift): the real head bending down on top of the
@@ -403,6 +452,17 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +// far (leaning back or aside).
 +const float gfVRLadderHeadFree = 0.30f;
 +const float gfVRLadderHeadBlack = 0.50f;
++// BunkerVR: at a ledge (VRUpdateLedges; the climb itself is PlayerState_ClimbLedge.hps).
++// The "ledge" hint is on an empty hand within this of an edge (meters)...
++const float gfVRLedgeHintNear = 0.3f;
++// ...and a jump falling short is caught as the Arena catches it for its own climb: in
++// the air, the point gfVRLedgeCatchIn in from the edge and gfVRLedgeCatchUp above it in
++// front of the face and within gfVRLedgeCatchNear of the eyes, the feet more than
++// gfVRLedgeCatchBelow below that point.
++const float gfVRLedgeCatchIn = 0.7f;
++const float gfVRLedgeCatchUp = 0.15f;
++const float gfVRLedgeCatchNear = 1.7f;
++const float gfVRLedgeCatchBelow = 1.0f;
 +// ...and the torso is left out while the body, fitted under the real head
 +// (Prop_PlayerBody VRLadderLean), still has the middle of its shoulders further
 +// than this from under the real neck, drawn again once nearer than this
@@ -486,21 +546,17 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +const float gfVRTapTurnSign = -1.0f;		// ...turned this way about its upright (right-handed), towards the pipe
 +const float gfVRTapRuns = 0.45f;			// the fuel runs from this far open (radians: 26 degrees)
 +const float gfVRTapReach = 0.09f;			// the left palm or first fingertip this near the handle takes it with a squeeze (meters)...
-+const float gfVRTapSlip = 0.3f;				// ...and lets go of it pulled this far from where the hand is drawn on it
-+const float gfVRTapBreak = 0.12f;			// shut, it gives only to the hand turned this far past it (radians: 7 degrees)...
-+const float gfVRTapPullPerTurn = 0.13f;		// ...the hand pulled back this far (meters) turning it a radian (12 cm opens it fully, its tight start too)...
-+const float gfVRTapFree = 0.035f;			// ...freed, it follows the hand this far behind (2 degrees: its friction)...
++const float gfVRTapGripMin = 0.05f;			// ...holding the rod where the palm is, no nearer the hub than this (meters)...
++const float gfVRTapSlip = 0.45f;			// ...and lets go of it only pulled this far from where the hand is drawn on it (meters)...
++const float gfVRTapSlipTime = 0.2f;			// ...for this long (seconds), or its controller unseen for gfVRTapLostTime
++const float gfVRTapLostTime = 0.5f;			// (a controller hidden from the sensors for a moment, reaching low, keeps its hold)
++const float gfVRTapBreak = 0.07f;			// shut, it gives only to the hand turned this far past it (radians: 4 degrees)...
++const float gfVRTapGripNear = 0.04f;		// ...the hand's turn about the lever's upright read while the palm is this far from it (meters)...
++const float gfVRTapFree = 0.0f;				// ...freed, it follows the hand this far behind (none: the drawn hand stays on the real one)...
 +const float gfVRTapSeat = 0.17f;			// ...and over its last this much closing (10 degrees) tightens, to gfVRTapBreak behind the hand at shut
-+const float gfVRTapFollow = 4.0f;			// it turns at most this fast (radians a second: freed, it catches the hand up)
++const float gfVRTapFollow = 10.0f;			// it turns at most this fast (radians a second: freed, it catches the hand up)
 +const float gfVRTapCloseTime = 0.25f;		// let go, the lever springs shut in this long (seconds; no fuel left running)
-+// The left hand drawn holding the lever, closed on it with the knob just past its fingers (VRTapMarkNote logs a real
-+// hand's place for this), in the lever's own terms (along it towards the knob, up, across as cross(along, up)): its
-+// palm's place from the hub (the point the mod draws a hand by, which lies back towards the wrist), the way out of its
-+// palm (down, tilted) and towards its first finger. Taken from a free hand closed on the lever, not from one holding
-+// it: a holding hand's real place isn't where the hand is drawn.
-+const cVector3f gvVRTapHandAt = cVector3f(0.064f, -0.020f, -0.042f);
-+const cVector3f gvVRTapHandOut = cVector3f(0.09f, -0.95f, -0.31f);
-+const cVector3f gvVRTapHandFinger = cVector3f(0.43f, -0.24f, 0.87f);
++const float gfVRTapBarTurnMax = 1.2f;		// the hand drawn closed round the rod turns about it with the controller this far either side of where it came from (radians)
 +const float gfVRTapTick = 0.17f;			// a click in the hand every this much of turn (radians: 10 degrees)
 +const float gfVRTapNear = 2.5f;				// nothing is done further than this from the tap (meters)
 +const float gfVRTapUnder = 0.06f;			// a bottle's neck this near under the spout's mouth, across (meters)...
@@ -616,6 +672,7 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		mfVRPullListTime = -100.0f;
 +		mvVRSpillList.resize(0); // BunkerVR: and the flames' list of spilled fuel
 +		mfVRSpillListTime = -100.0f;
++		BunkerVR_LedgeClearAll(); // BunkerVR: and the ledges listed for the climb by hand (each map lists its own)
 +		// BunkerVR: the room's offset from the game's body (VRFollowHead) is the last map's: cleared, and the view put
 +		// over the body at the first update it can be (see mbVRFollowArrive).
 +		mvVRFollowLastMap = mvVRFollow;
@@ -632,6 +689,12 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		mbVRStairFeetKnown = false;
 +		mbVRLastHeadKnown = false;
 +		mfVRHeadBlackTime = 0.0f;
++		// BunkerVR: nothing is fitted into anything as a level is entered (a key left in its lock as the last level was
++		// left, or a death with it there): the game's use button and the fuse box's scene are no longer the fit's
++		// (VRFitEnd's globals, which outlive a level).
++		mVRFit.mlState = 0;
++		cScript_SetGlobalVarInt("BunkerVR_FitStamp", 0);
++		cScript_SetGlobalVarInt("BunkerVR_FitIn", 0);
 =2
 +		// BunkerVR: the level in the mod's own log, with the time, so its frame times and reports can be tied to a
 +		// place. The health is logged again from here.
@@ -714,7 +777,28 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			lGone++;
 +		}
 +		return lGone;
-=72
+=8
++		VRPreloadMadeThings();
++	}
++
++	// BunkerVR: the models of the things the mod makes for the hands during play (the bandage's and the medkit's parts,
++	// the cloth from the arm to the roll, the dressing's slices as it is wound on and the whole dressing) loaded with
++	// the level, as the game loads its items' models (ItemHandler's PreloadItemTypes): a thing whose model is not loaded
++	// yet is read as it is made, during play, a stutter each time (each of the dressing's 32 slices as it goes on).
++	void VRPreloadMadeThings()
++	{
++		if(cVR_Active() == false) return;
++		array<tString> vFiles = { "bandage_cutscene_roll.ent", "bandage_cutscene_tin.ent", "bunkervr_bandage_piece.ent", "bandage_strip.ent",
++								  "medkit_cutscene.ent", "medkit_cutscene_no_bandage.ent", "bunkervr_dressing.ent", "bunkervr_dressing_b.ent" };
++		for(uint i = 0; i < vFiles.length(); ++i) Entity_Preload(vFiles[i]);
++		for(int i = 0; i < 32; ++i) // (glVRWrapSlices, Prop_PlayerBody.hps)
++		{
++			tString sNum = (i < 10 ? "0" : "") + i;
++			Entity_Preload("bunkervr_wrap_a_" + sNum + ".ent");
++			Entity_Preload("bunkervr_wrap_b_" + sNum + ".ent");
++		}
++		Log("BunkerVR: the models of the things made for the hands loaded with the level (" + (vFiles.length() + 64) + ")\n");
+=64
 +		
 +		msVRFlareCarryItem = ""; // BunkerVR: a game started or loaded carries no burning flare in from before (VRFlareAtLeave)
 =37
@@ -792,21 +876,54 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			VRTimeMark(7155);
 +			VRTimeMark(7095);
 +			VRTimeMark(7096); // (timing: the items' own work)
++			VRTimeMark(7160); // (timing by part: each item's own work to the next odd number)
 +			VRUpdateLighters(afTimeStep); // (the lighters' lids, and the left hand's hold on the game's lighter)
++			VRTimeMark(7161);
++			VRTimeMark(7162);
 +			VRUpdateHandBlood(afTimeStep); // (the blood on the hands shows how hurt the player is)
++			VRTimeMark(7163);
++			VRTimeMark(7164);
 +			VRUpdateFlames(afTimeStep); // (every flame and what it lights: the lighter's flame, spilt fuel and the rest)
++			VRTimeMark(7165);
++			VRTimeMark(7166);
 +			VRUpdateFuelHands(afTimeStep); // (the fuel can held in both hands, the left on its bottom or end)
++			VRTimeMark(7167);
++			VRTimeMark(7168);
 +			VRUpdatePour(afTimeStep); // (fuel poured into the generator or a save lamp by tipping the can)
++			VRTimeMark(7169);
++			VRTimeMark(7170);
 +			VRUpdateFuelTap(afTimeStep); // (a bottle filled at the fuel tap, its lever turned by the left hand)
++			VRTimeMark(7171);
++			VRTimeMark(7172);
 +			VRUpdateFinale(afTimeStep); // (the hands-on finale: the detonator's handle, its nuts, the dynamite, its cable, the push)
++			VRTimeMark(7173);
++			VRTimeMark(7174);
 +			VRUpdateFuelSplash(afTimeStep); // (fuel thrown from the open can by a shove of it in both hands)
++			VRTimeMark(7175);
++			VRTimeMark(7176);
 +			VRUpdateFlare(afTimeStep); // (the flare's cord pulled by the left hand, then thrown burning)
++			VRUpdateGrenadePin(afTimeStep); // (a grenade's pin drawn out by the left first finger through its ring)
++			VRTimeMark(7177);
++			VRTimeMark(7178);
 +			VRUpdateWrench(afTimeStep); // (the wrench fitted on a bolt and swung round it)
++			VRTimeMark(7179);
++			VRTimeMark(7180);
 +			VRUpdateCutters(afTimeStep); // (the bolt cutters opened and squeezed with both hands)
++			VRTimeMark(7181);
++			VRTimeMark(7182);
 +			VRUpdatePadlockFall(afTimeStep); // (a padlock cut by hand falls at once)
++			VRTimeMark(7183);
++			VRTimeMark(7184);
 +			VRUpdateMask(afTimeStep); // (the gas mask taken in the hand and put on at the face)
++			VRTimeMark(7185);
++			VRTimeMark(7186);
 +			VRUpdateWatch(afTimeStep); // (the pocket watch wound at its crown and pressed)
++			VRTimeMark(7187);
++			VRTimeMark(7188);
 +			VRUpdateFit(afTimeStep); // (an item put into what it is used on, a key in its lock)
++			VRUpdateWheelSeat(); // (the lockdown wheel put on its shaft by hand)
++			VRUpdateLedges(afTimeStep); // (a ledge taken by hand, or a jump caught below one: the climb by hand)
++			VRTimeMark(7189);
 +			VRTimeMark(7097);
 +			VRTimeMark(7098); // (timing: the hints)
 +			VRUpdateHints(afTimeStep); // (the hints on the objects; after the items, whose states they read)
@@ -950,6 +1067,7 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +				// (BunkerVR: on a ladder, the view put over the body and darkened near the rungs, now
 +				// that the camera is where the view is: VRLadderHead.)
 +				if(mbVRSeen && VROnLadder()) VRLadderHead(pCam, pCharBody, afTimeStep);
++				if(mbVRSeen && VROnLedge()) VRLedgeHead(pCam, pCharBody, afTimeStep); // (and on a ledge: darkened near its face)
 +				// (BunkerVR: just after a knockdown, a kill or a death seen through
 +				// the eyes, eased from where it was: VRRoughReturn.)
 +				if(mbVRSeen) pCam.SetPosition(pCam.GetPosition() + VRRoughReturn(pCam.GetPosition(), afTimeStep));
@@ -1947,10 +2065,10 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		Log("BunkerVR: MARK " + alMark + " ends\n");
 +	}
 +
-+	// BunkerVR: at a mark (VRMark), with the fuel tap near: the left hand against its lever, in numbers, for tuning
-+	// where the hand is drawn on it (gvVRTapHandAt): the real left palm, and the hand drawn holding it, each as where
-+	// its palm's center is from the lever's hub and which way its own lines point, in the lever's own terms (along it
-+	// towards the knob, up, across). Returns the log line ("" with no tap near).
++	// BunkerVR: at a mark (VRMark), with the fuel tap near: the left hand against its lever, in numbers: the real left
++	// palm, and the hand drawn holding it (VRUpdateFuelTap), each as where its palm's center is from the lever's hub and
++	// which way its own lines point, in the lever's own terms (along it towards the knob, up, across). Returns the log
++	// line ("" with no tap near).
 +	tString VRTapMarkNote(int alMark)
 +	{
 +		cLuxProp@ pTap = cLux_ID_Prop(m_idVRTap);
@@ -1965,19 +2083,10 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		cVector3f vAlong = VRFinaleLevel(vEnd - vHub, vUp);
 +		cVector3f vAcross = cMath_Vector3Cross(vAlong, vUp);
 +		cMatrixf mtxPalm;
-+		float fArmScale;
-+		tString sReal = BunkerVR_ReadFollowedPalm(0, mtxPalm, fArmScale) ? VRTapInLever(mtxPalm, vHub, vAlong, vUp, vAcross) : "not followed";
++		tString sReal = VRTapRealPalm(mtxPalm) ? VRTapInLever(mtxPalm, vHub, vAlong, vUp, vAcross) : "not followed";
 +		return "BunkerVR: MARK " + alMark + ", the fuel tap's lever (open " + int(cMath_ToDeg(mfVRTapAngle) + 0.5f) + " degrees, held " + (mbVRTapHeld ? "yes" : "no") +
 +			   ", its knob " + VRTapInLeverAt(vEnd, vHub, vAlong, vUp, vAcross) + "): the real left palm " + sReal +
 +			   (mbVRTapHeld ? "; the left hand drawn on it " + VRTapInLever(m_mtxVRTapDrawn, vHub, vAlong, vUp, vAcross) : "");
-+	}
-+
-+	// Which side of the fuel tap's lever the player stands (+1 the side its across points to, where gvVRTapHandAt and
-+	// the rest were taken, the hand drawn as they give it; -1 the other, the hand mirrored).
-+	float VRTapSide(const cVector3f &in avHub, const cVector3f &in avAcross)
-+	{
-+		cLuxPlayer@ pPlayer = cLux_GetPlayer();
-+		return pPlayer !is null && cMath_Vector3Dot(pPlayer.GetCharacterBody().GetPosition() - avHub, avAcross) < 0.0f ? -1.0f : 1.0f;
 +	}
 +
 +	// A way (or a place from its hub) given in the fuel tap's lever's terms (along, up, across), in the world.
@@ -2368,6 +2477,509 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			cVR_Say("medkit try: " + (bOn ? "on" : "off"));
 +			return;
 +		}
++		if(lCommand == 102)
++		{
++			VRStandInLockReport(); // (testing with a stand-in headset)
++			return;
++		}
++		if(lCommand == 105 || lCommand == 106)
++		{
++			// (Testing with a stand-in headset: an arm bent again from the same at the same moment left as it is, off (105)
++			// and on again (106), to time what it saves: Prop_PlayerBody.hps VRArmAsLeft.)
++			cScript_SetGlobalVarBool("BunkerVR_ArmKeepOff", lCommand == 105);
++			cVR_Say("the arms kept as bent " + (lCommand == 105 ? "off" : "on"));
++			return;
++		}
++		if(lCommand == 107)
++		{
++			// (Testing with a stand-in headset: a gas mask carried, and used from the inventory as the headset uses it:
++			// ItemCallbacks.hps asks for it into the right hand, VRUpdateMask.)
++			if(ItemType_GetCountInInventory("GasMask") == 0) Item_AddToInventory("GasMask");
++			cScript_SetGlobalVarInt("BunkerVR_MaskAsked", 1);
++			cVR_Say("the gas mask asked for from the inventory");
++			return;
++		}
++		if(lCommand == 108)
++		{
++			VRStandInMaskReport(); // (testing with a stand-in headset)
++			return;
++		}
++		if(lCommand == 109)
++		{
++			// (Testing with a stand-in headset: the ammo pouch emptied, the revolver's bullets and the shotgun's shells
++			// both, so that a squeeze at it can be seen refused: vr.cpp PouchKnownEmpty.)
++			ItemType_RemoveFromInventory("Ammunition");
++			ItemType_RemoveFromInventory("ShotgunAmmunition");
++			cVR_Say("the pouch emptied: bullets " + ItemType_GetCountInInventory("Ammunition") + ", shells " + ItemType_GetCountInInventory("ShotgunAmmunition"));
++			return;
++		}
++		if(lCommand == 110)
++		{
++			// (Testing with a stand-in headset: the hand's fit as it stands (VRUpdateFit), read while the game runs, as
++			// hpl.log is not.)
++			cVR_Say("fit: state " + mVRFit.mlState + ", in " + msVRFitTarget + ", tip " + int(mVRFit.mfIn * 100.0f) + " cm in");
++			return;
++		}
++		if(lCommand == 112)
++		{
++			// (Testing with a stand-in headset: every grenade and gas grenade taken out of the pockets, so that a test that
++			// was given some (the Test page's Grenades, 24) leaves room in them for the next: they fill up.)
++			ItemType_RemoveFromInventory("Grenade");
++			ItemType_RemoveFromInventory("GasGrenade");
++			cVR_Say("the grenades taken out: grenades " + ItemType_GetCountInInventory("Grenade") + ", gas grenades " + ItemType_GetCountInInventory("GasGrenade"));
++			return;
++		}
++		if(lCommand == 113)
++		{
++			// (Testing with a stand-in headset: the lockdown wheel's shaft freed as the old wheel breaking off frees it in
++			// officer_hub (OnCollide_DamagedWheel): the damaged wheel gone, the use box on.)
++			Entity_SetActive("Lockdown_Wheel_damaged", false);
++			Entity_SetActive("LockdownWheel_Proxy", true);
++			cLuxMap@ pMap = cLux_GetCurrentMap();
++			bool bProxy = pMap !is null && pMap.GetEntityByName("LockdownWheel_Proxy") !is null;
++			cVR_Say("the wheel's shaft freed: the use box " + (bProxy ? "on" : "not found"));
++			return;
++		}
++		if(lCommand == 114)
++		{
++			// (Testing with a stand-in headset: the lockdown wheel in the right hand against its shaft (VRUpdateWheelSeat):
++			// the held wheel's axle tip and the way its axle runs (world), the standing wheel's place and its axle's way, the
++			// right palm, how far apart and how many degrees off the last update found them; whether it stands on now.)
++			cLuxMap@ pMap = cLux_GetCurrentMap();
++			iLuxEntity@ pSeat = pMap !is null ? pMap.GetEntityByName("Lockdown_Wheel") : null;
++			iLuxEntity@ pHeld = pMap !is null && Item_GetHeldType(eItemHandlerHand_Right) == "LockdownWheel" ? pMap.GetEntityByName(Item_GetHeldEntity(eItemHandlerHand_Right)) : null;
++			cMatrixf mtxHeld = pHeld !is null ? pHeld.GetMatrix() : cMatrixf_Identity;
++			cMeshEntity@ pMesh = pHeld !is null ? pHeld.GetMeshEntity() : null;
++			cBoneState@ pBone = pMesh !is null ? pMesh.GetBoneStateFromName("j_lockdown_wheel") : null;
++			if(pBone !is null) mtxHeld = pBone.GetWorldMatrix();
++			cMatrixf mtxSeat = pSeat !is null ? VRWheelSeatMatrix(pSeat) : cMatrixf_Identity;
++			cVector3f vTip = mtxHeld.GetTranslation();
++			cVector3f vAxle = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxHeld, cVector3f(1.0f, 0.0f, 0.0f)));
++			cVector3f vSeat = mtxSeat.GetTranslation();
++			cVector3f vSeatAxle = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxSeat, cVector3f(-1.0f, 0.0f, 0.0f)));
++			cMatrixf mtxR = cMatrixf_Identity;
++			float fScale = 1.0f;
++			bool bR = BunkerVR_ReadFollowedPalm(1, mtxR, fScale);
++			cVector3f vPalm = mtxR.GetTranslation();
++			cVR_Say("wheel: held " + (pHeld !is null ? "yes" : "no") + ", tip " + VRTapText(vTip) + ", axle " + VRTapText(vAxle) +
++					", seat " + VRTapText(vSeat) + ", seat axle " + VRTapText(vSeatAxle) + ", right palm " + (bR ? VRTapText(vPalm) : "unknown") +
++					", off " + BunkerVR_Fixed(mfVRWheelOffLast * 100.0f, 1) + " cm, " + int(mfVRWheelDegreesLast + 0.5f) + " degrees, on " +
++					(pSeat !is null && pSeat.IsActive() ? "yes" : "no"));
++			return;
++		}
++		if(lCommand == 115)
++		{
++			// (Testing with a stand-in headset: a tour of the game's Options pages, each drawn in turn in the pause menu
++			// with the rows it shows logged (MenuHandler.hps VROptionsTour).)
++			cScript_SetGlobalVarInt("BunkerVR_OptionsTour", 1);
++			cVR_Say("the Options tour asked for");
++			return;
++		}
++		if(lCommand == 116)
++		{
++			// (Testing with a stand-in headset: the standing lockdown wheel shown on its shaft at once, as putting the
++			// wheel on by hand shows it, so that turning it can be tried without bringing the wheel there first.)
++			Entity_SetActive("Lockdown_Wheel_damaged", false);
++			Entity_SetActive("Lockdown_Wheel", true);
++			cLuxMap@ pMap = cLux_GetCurrentMap();
++			iLuxEntity@ pWheel = pMap !is null ? pMap.GetEntityByName("Lockdown_Wheel") : null;
++			cVR_Say("wheel shown: " + (pWheel !is null && pWheel.IsActive() ? "yes" : "no"));
++			return;
++		}
++		if(lCommand == 119)
++		{
++			// (Testing with a stand-in headset, in the Arena: each half of each bridge (Bridge_XY_1 and _2), its ends
++			// worked out as the level's script does (the hinge at its platform's edge, the tip), measured with rays
++			// that pass the bridges themselves: the platform's floor 0.7 m in from the hinge (the level's ledge
++			// point), the trench's floor 0.6 m out from it and how far below, where the platform's floor ends (the
++			// edge) and where the wall below it stands, both in cm from the hinge (+ into the platform).)
++			array<iLuxEntity@> vBridges;
++			Map_GetEntityArray("Bridge_*", vBridges, eLuxEntityType_Prop);
++			int lMeasured = 0;
++			for(uint i = 0; i < vBridges.length(); ++i)
++			{
++				iLuxEntity@ pEnt = vBridges[i];
++				if(pEnt is null) continue;
++				tString sName = pEnt.GetName();
++				if(cString_Sub(sName, 7, 4) == "Wall") continue;
++				iPhysicsBody@ pMain = pEnt.GetMainBody();
++				if(pMain is null || pMain.GetJointNum() < 1)
++				{
++					cVR_Say("ledge " + sName + ": no hinge");
++					continue;
++				}
++				cVector3f vPos = pEnt.GetPosition();
++				cVector3f vJoint = pMain.GetJoint(0).GetPivotPoint();
++				cVector3f vAlong = pEnt.GetMatrix().GetTranspose().GetForward() * -1.0f;
++				cVector3f vToHinge = cMath_Vector3Project(vJoint - vPos, vAlong);
++				cVector3f vHinge = vPos + vToHinge;
++				cVector3f vOut = vToHinge;
++				vOut.y = 0.0f;
++				if(vOut.Length() < 0.01f) continue;
++				vOut = cMath_Vector3Normalize(vOut);
++				float fTop = BunkerVR_LedgeFloorAt(vHinge + vOut * 0.7f, 2.0f, 18.0f, vBridges);
++				float fTrench = BunkerVR_LedgeFloorAt(vHinge - vOut * 0.6f, 2.0f, 18.0f, vBridges);
++				// The edge: the furthest point out from the hinge where the floor is still the platform's.
++				float fEdge = -999.0f;
++				for(int k = 30; k >= -150; k -= 5)
++				{
++					float fAt = float(k) / 100.0f;
++					float fFloor = BunkerVR_LedgeFloorAt(vHinge + vOut * fAt, 2.0f, 18.0f, vBridges);
++					if(fFloor > -9000.0f && cMath_Abs(fFloor - fTop) < 0.15f) fEdge = fAt;
++					else if(fEdge > -999.0f) break;
++				}
++				// The wall below it: from 1.5 m out, at the middle of the climb's height, towards the platform.
++				float fWall = -999.0f;
++				if(fTop > -9000.0f && fTrench > -9000.0f)
++				{
++					cVector3f vFrom = vHinge - vOut * 1.5f;
++					vFrom.y = (fTop + fTrench) * 0.5f;
++					float fHit = BunkerVR_LedgeRayAlong(vFrom, vOut, 3.0f, vBridges);
++					if(fHit >= 0.0f) fWall = fHit - 1.5f;
++				}
++				cVector3f vTip = vPos - vToHinge; // (the half's other end, as the level's script has it: its mvEndPos)
++				cVR_Say("ledge " + sName + ": hinge " + BunkerVR_Fixed(vHinge.x, 2) + " " + BunkerVR_Fixed(vHinge.y, 2) + " " + BunkerVR_Fixed(vHinge.z, 2) +
++						", tip " + BunkerVR_Fixed(vTip.x, 2) + " " + BunkerVR_Fixed(vTip.y, 2) + " " + BunkerVR_Fixed(vTip.z, 2) +
++						", out " + BunkerVR_Fixed(vOut.x, 2) + " " + BunkerVR_Fixed(vOut.z, 2) +
++						"; top floor " + (fTop > -9000.0f ? BunkerVR_Fixed(fTop, 2) : "none") +
++						", trench floor " + (fTrench > -9000.0f ? BunkerVR_Fixed(fTrench, 2) : "none") +
++						(fTop > -9000.0f && fTrench > -9000.0f ? " (" + BunkerVR_Fixed(fTop - fTrench, 2) + " below)" : "") +
++						"; edge " + (fEdge > -999.0f ? "" + int(fEdge * 100.0f) : "none") +
++						" cm, wall " + (fWall > -999.0f ? "" + int(fWall * 100.0f) : "none") + " cm from the hinge");
++				lMeasured++;
++			}
++			cVR_Say("ledges measured: " + lMeasured);
++			return;
++		}
++		if(lCommand == 123)
++		{
++			// (Testing with a stand-in headset: the prop named on run\survey.txt's first line broken as the levels break
++			// things, its health set to 0 (the Arena's bridges: their break calls the level's OnBreak_Bridge).)
++			tString sProp = cVR_SurveyName(0);
++			cLuxMap@ pPropMap = cLux_GetCurrentMap();
++			if(pPropMap is null || pPropMap.GetEntityByName(sProp, eLuxEntityType_Prop) is null)
++			{
++				cVR_Say("broken: no prop " + sProp);
++				return;
++			}
++			Prop_SetHealth(sProp, 0.0f);
++			cVR_Say("broken: " + sProp);
++			return;
++		}
++		if(lCommand == 131)
++		{
++			// (Testing with a stand-in headset: which of the four wall maps the game's map handler has as found: what the safe
++			// room's map table shows (InGameMapHandler.hps UpdateGlobalMapState); and how far short of a map's middle the last look's ray
++			// stopped (helper_bunkervr_lookmap.hps: a stop within the map's half depth and gfBunkerVR_LookMapFaceSlack is its own face).
++			// Area_Zoom.hps VRUpdateLook.)
++			cVR_Say("maps found: arsenal " + (InGameMap_GetMapFound("arsenal") ? "yes" : "no") + ", nest " + (InGameMap_GetMapFound("nest") ? "yes" : "no") +
++					", prison " + (InGameMap_GetMapFound("prison") ? "yes" : "no") + ", soldier_quarters " + (InGameMap_GetMapFound("soldier_quarters") ? "yes" : "no") +
++					"; the last look's ray stopped " + int(cScript_GetGlobalVarFloat("BunkerVR_LookMapGap") * 100.0f) + " cm short of the map's middle (-100: nothing in the way)");
++			return;
++		}
++		if(lCommand == 130)
++		{
++			// (Testing with a stand-in headset: the ground the body's follow of the head looks for, round the feet: a square of
++			// 13 x 13 points 5 cm apart, each '#' ground within 2 cm below or above, '+' lower within a step, '-' higher within
++			// 10 cm, '.' none within a step (VRGroundDrop); each row from the back of it to the front, along the view; and how
++			// many steps the follow has refused for no ground, the last where.)
++			cLuxPlayer@ pMapPlayer = cLux_GetPlayer();
++			iCharacterBody@ pMapBody = pMapPlayer !is null ? pMapPlayer.GetCharacterBody() : null;
++			if(pMapBody is null) return;
++			cVector3f vMapFeet = pMapBody.GetFeetPosition();
++			float fMapStep = cMath_Min(pMapBody.GetMaxStepSize(), gfVRFollowStepUpMost);
++			cVector3f vMapFwd = pMapPlayer.GetCamera().GetForward();
++			vMapFwd.y = 0.0f;
++			if(vMapFwd.Length() < 0.01f) vMapFwd = cVector3f(0.0f, 0.0f, -1.0f);
++			vMapFwd.Normalize();
++			cVector3f vMapRight = cMath_Vector3Cross(vMapFwd, cVector3f(0.0f, 1.0f, 0.0f));
++			cVR_Say("ground map: the feet at " + VRCmLine(vMapFeet) + ", a step " + int(fMapStep * 100.0f + 0.5f) + " cm; refused for no ground " + mlVRNoGroundCount + " times" + (mlVRNoGroundCount > 0 ? ", the last at " + VRCmLine(mvVRNoGroundAt) : ""));
++			// (run\survey.txt may give the points' spacing in cm and how many each way: a bigger map.)
++			float fMapGap = cVR_SurveyNumber(0) > 0.5f ? cVR_SurveyNumber(0) * 0.01f : 0.05f;
++			int lMapHalf = cVR_SurveyNumber(1) > 0.5f ? int(cVR_SurveyNumber(1) + 0.5f) : 6;
++			if(lMapHalf > 30) lMapHalf = 30;
++			for(int lRow = -lMapHalf; lRow <= lMapHalf; ++lRow)
++			{
++				tString sRow = "";
++				for(int lCol = -lMapHalf; lCol <= lMapHalf; ++lCol)
++				{
++					cVector3f vAt = vMapFeet + vMapFwd * (float(lRow) * fMapGap) + vMapRight * (float(lCol) * fMapGap);
++					float fDrop = VRGroundDrop(vAt, fMapStep);
++					sRow += fDrop < -0.5f ? "." : (fDrop > 0.02f ? "+" : (fDrop < -0.02f ? "-" : "#"));
++				}
++				cVR_Say("ground row " + (lRow + lMapHalf) + ": " + sRow);
++			}
++			return;
++		}
++		if(lCommand == 129)
++		{
++			// (Testing with a stand-in headset: the molotov's rag as cloth, as the arms' script last stepped it: Prop_PlayerBody.hps
++			// VRUpdateMolotovCloth. How far its end is from where the rag's own shape has it, how far below, how fast it moves.)
++			float fClothAgo = float(cEngine_GetGameTime()) - cScript_GetGlobalVarFloat("BunkerVR_ClothTime");
++			cVR_Say("cloth now: the rag's end " + int(cScript_GetGlobalVarFloat("BunkerVR_ClothTipOff") * 1000.0f + 0.5f) + " mm off its shape, dropped " +
++					int(cScript_GetGlobalVarFloat("BunkerVR_ClothTipDrop") * 1000.0f) + " mm, moving " + int(cScript_GetGlobalVarFloat("BunkerVR_ClothTipSpeed") * 100.0f + 0.5f) +
++					" cm/s; stepped " + int(fClothAgo * 1000.0f + 0.5f) + " ms ago; its shape " + int(cScript_GetGlobalVarFloat("BunkerVR_ClothTilt") + 0.5f) + " degrees from upright");
++			return;
++		}
++		if(lCommand == 128)
++		{
++			// (Testing with a stand-in headset: the torch in the right hand, lit at once if it waits for a flame, and how its
++			// fire leans: its own script, Prop_Torch.hps _Global_VRFlameSay.)
++			cLuxProp@ pTorchNow = VRHeldTorch();
++			if(pTorchNow is null)
++			{
++				cVR_Say("torch now: no torch in the right hand");
++				return;
++			}
++			bool bLitNow = false;
++			if(VRTorchWaitingForFlame(pTorchNow))
++			{
++				cScript_RunGlobalFunc(pTorchNow.GetName(), "cScrPropTorch", "_Global_VRLightByHand");
++				bLitNow = true;
++			}
++			cScript_SetGlobalVarString("BunkerVR_TorchSay", "(its script did not answer)");
++			cScript_RunGlobalFunc(pTorchNow.GetName(), "cScrPropTorch", "_Global_VRFlameSay");
++			cVR_Say("torch now: " + (bLitNow ? "lit just now" : "as it was") + "; " + cScript_GetGlobalVarString("BunkerVR_TorchSay"));
++			return;
++		}
++		if(lCommand == 127)
++		{
++			// (Testing with a stand-in headset: the lighter in the right hand: lit, how its flame leans and where its
++			// lights are (its own script: Prop_Lighter.hps _Global_VRFlameSay), and what the right arm plays.)
++			cLuxProp@ pLighterNow = VRTriggerLighter(1);
++			if(pLighterNow is null)
++			{
++				cVR_Say("lighter now: no lighter in the right hand");
++				return;
++			}
++			cScript_SetGlobalVarString("BunkerVR_LighterSay", "(its script did not answer)");
++			cScript_RunGlobalFunc(pLighterNow.GetName(), "cScrPropLighter", "_Global_VRFlameSay");
++			tString sArm = "";
++			for(uint i = 0; i < mvAnimationLayers[ePlayerBodyAnimationLayer_RightArm].mvCurrentAnimations.length(); ++i)
++				sArm += (i > 0 ? " + " : "") + mvAnimationLayers[ePlayerBodyAnimationLayer_RightArm].mvCurrentAnimations[i];
++			for(uint i = 0; i < mvAnimationLayers[ePlayerBodyAnimationLayer_Arms].mvCurrentAnimations.length(); ++i)
++				sArm += " (arms: " + mvAnimationLayers[ePlayerBodyAnimationLayer_Arms].mvCurrentAnimations[i] + ")";
++			for(uint i = 0; i < mvAnimationLayers[ePlayerBodyAnimationLayer_FullBody].mvCurrentAnimations.length(); ++i)
++				sArm += " (whole body: " + mvAnimationLayers[ePlayerBodyAnimationLayer_FullBody].mvCurrentAnimations[i] + ")";
++			cAnimationState@ pLidNow = pLighterNow.GetMeshEntity().GetAnimationStateFromName(gsVRLighterOpenAnim);
++			sArm += ", the lid's arc " + (pLidNow !is null && pLidNow.IsActive() ? BunkerVR_Fixed(pLidNow.GetTimePosition(), 2) + " s" + (pLidNow.IsPaused() ? " (held)" : "") : "not playing");
++			cVR_Say("lighter now: lit " + (mbVRLighterLit ? "yes" : "no") + ", opening " + BunkerVR_Fixed(mvVRLighterOpening[1], 2) + " s, shutting " +
++					BunkerVR_Fixed(mvVRLighterClosing[1], 2) + " s, the arm plays " + (sArm == "" ? "nothing" : sArm) + ", the thumb " + (msVRLighterHand == "" ? "still" : msVRLighterHand + " (weight " + BunkerVR_Fixed(GetAnimationState(msVRLighterHand) !is null ? GetAnimationState(msVRLighterHand).GetWeight() : -1.0f, 2) + ")") + "; " + cScript_GetGlobalVarString("BunkerVR_LighterSay"));
++			return;
++		}
++		if(lCommand == 126)
++		{
++			// (Testing with a stand-in headset: the gun held ready in the right hand: its muzzle as drawn, the way it
++			// points, how far the right hand is drawn held back (Prop_PlayerBody.hps VRGunBlock: the gun at a wall), and
++			// how far the nearest thing is ahead of the muzzle along the barrel and straight below it (cm; -1 none).)
++			cLuxMap@ pGunMap = cLux_GetCurrentMap();
++			iLuxEntity@ pGunNow = pGunMap !is null ? pGunMap.GetEntityByName(Item_GetHeldEntity(eItemHandlerHand_Right)) : null;
++			iPhysicsBody@ pGunTip = pGunNow !is null ? pGunNow.GetBodyFromName("Body_BulletStart") : null;
++			if(pGunTip is null)
++			{
++				cVR_Say("gun now: no gun in the right hand");
++				return;
++			}
++			cMatrixf mtxTip = pGunTip.GetWorldMatrix();
++			cVector3f vTip = mtxTip.GetTranslation();
++			cVector3f vWay = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxTip, cVector3f(0.0f, 0.0f, 1.0f)));
++			float fHitAt = 0.0f;
++			cVector3f vHitNormal = cVector3f(0.0f);
++			iPhysicsBody@ pAhead = cLux_GetClosestBody(vTip - vWay * 0.05f, vWay, 3.0f, fHitAt, vHitNormal);
++			float fAhead = pAhead !is null ? fHitAt - 0.05f : -1.0f;
++			tString sAheadIs = pAhead is null ? "" : (pAhead.GetMass() <= 0.0f ? " (fixed)" : " (it moves: a door or a loose thing)");
++			float fBelow = cLux_GetClosestBody(vTip, cVector3f(0.0f, -1.0f, 0.0f), 3.0f, fHitAt, vHitNormal) !is null ? fHitAt : -1.0f;
++			cVR_Say("gun now: " + Item_GetHeldType(eItemHandlerHand_Right) + ", muzzle " + VRTapText(vTip) + ", pointing " + VRTapText(vWay) +
++					", held back " + int(cScript_GetGlobalVarVector3f("BunkerVR_HandBack1").Length() * 100.0f + 0.5f) + " cm, the world ahead " +
++					(fAhead < -0.5f ? -1 : int(fAhead * 100.0f + (fAhead < 0.0f ? -0.5f : 0.5f))) + " cm" + sAheadIs + ", below " + (fBelow < 0.0f ? -1 : int(fBelow * 100.0f + 0.5f)) + " cm; " +
++					cScript_GetGlobalVarString("BunkerVR_GunBlockSay") + "; the last shot " + BunkerVR_Fixed(float(cEngine_GetGameTime()) - cScript_GetGlobalVarFloat("BunkerVR_GunShotTime"), 2) + " s ago");
++			return;
++		}
++		if(lCommand == 125)
++		{
++			// (Testing with a stand-in headset: the swing door named on run\survey.txt's first line, for a push by a
++			// hand or a gun. The second line: "open", unlatched as its handle does and given a turn about its hinge
++			// towards opening (along its pin, the hinge's own angle growing); "shut" the other way; anything else,
++			// its hinge's angle said.)
++			tString sDoor = cVR_SurveyName(0);
++			tString sWay = cVR_SurveyName(1);
++			cLuxMap@ pDoorMap = cLux_GetCurrentMap();
++			iLuxEntity@ pDoorEnt = pDoorMap !is null ? pDoorMap.GetEntityByName(sDoor, eLuxEntityType_Prop) : null;
++			if(pDoorEnt is null)
++			{
++				cVR_Say("door: no prop " + sDoor);
++				return;
++			}
++			if(sWay == "open") SwingDoor_SetClosed(sDoor, false, true);
++			for(int i = 0; i < pDoorEnt.GetBodyNum(); i++)
++			{
++				iPhysicsBody@ pDoorBody = pDoorEnt.GetBody(i);
++				if(pDoorBody is null || pDoorBody.GetMass() <= 0.0f) continue;
++				iPhysicsJoint@ pDoorJoint = null;
++				for(int j = 0; j < pDoorBody.GetJointNum() && pDoorJoint is null; j++)
++					if(pDoorBody.GetJoint(j).GetChildBody() is pDoorBody && pDoorBody.GetJoint(j).GetType() == ePhysicsJointType_Hinge) @pDoorJoint = pDoorBody.GetJoint(j);
++				if(pDoorJoint is null) continue;
++				iPhysicsJointHinge@ pDoorHinge = cPhysics_ToJointHinge(pDoorJoint);
++				if(sWay == "open" || sWay == "shut")
++				{
++					cVector3f vMiddle = pDoorBody.GetBoundingVolume().GetWorldCenter();
++					cVector3f vTurn = cMath_Vector3Cross(cMath_Vector3Normalize(pDoorJoint.GetPinDir()), vMiddle - pDoorJoint.GetPivotPoint());
++					if(vTurn.Length() < 0.01f) continue;
++					pDoorBody.Enable();
++					pDoorBody.AddImpulseAtPosition(cMath_Vector3Normalize(vTurn) * pDoorBody.GetMass() * (sWay == "open" ? 1.5f : -1.5f), vMiddle);
++				}
++				cVR_Say("door: " + sDoor + " " + (sWay == "open" || sWay == "shut" ? sWay + ": " : "") + "its hinge at " + (pDoorHinge !is null ? int(cMath_ToDeg(pDoorHinge.GetAngle())) : 0) + " degrees (stops " +
++						 (pDoorHinge !is null ? int(cMath_ToDeg(pDoorHinge.GetMinAngle())) : 0) + " and " + (pDoorHinge !is null ? int(cMath_ToDeg(pDoorHinge.GetMaxAngle())) : 0) + ")");
++			}
++			return;
++		}
++		if(lCommand == 124)
++		{
++			// (Testing with a stand-in headset, for pictures of the journal's pages: each line of run\survey.txt, "notes"
++			// all the notes, "photos" all the photos, "open N" the journal opened (or shut) at page N (0 the items, 1 the
++			// notes, 2 the photos, 3 the codes), "box" opened as a storage box's, or a note's or photo's name (a photo's
++			// begins "Photo_") given.)
++			for(int i = 0; i < 12; i++)
++			{
++				tString sJournalName = cVR_SurveyName(i);
++				if(sJournalName == "") break;
++				if(sJournalName == "notes") Sketchbook_CollectAllNotes();
++				else if(sJournalName == "photos") Sketchbook_AddAllPhotos();
++				else if(sJournalName == "box") Sketchbook_OpenAuxiliaryBox();
++				else if(cString_GetFirstStringPos(sJournalName, "open ") == 0) Sketchbook_ToggleState(cString_ToInt(cString_Sub(sJournalName, 5), 0));
++				else if(cString_GetFirstStringPos(sJournalName, "Photo_") == 0) Sketchbook_AddPhotoByID(sJournalName);
++				else Sketchbook_AddNoteByID(sJournalName);
++				cVR_Say("journal: " + sJournalName);
++			}
++			return;
++		}
++		if(lCommand == 122)
++		{
++			// (Testing with a stand-in headset: the ledges the map lists for the climb by hand (helper_bunkervr_ledge.hps),
++			// each slot's edge and the way out of its face.)
++			int lListed = 0;
++			for(int i = 0; i < glBunkerVR_LedgeSlots; ++i)
++			{
++				cVector3f vA, vB, vOut;
++				if(BunkerVR_LedgeGet(i, vA, vB, vOut) == false) continue;
++				lListed++;
++				cVR_Say("ledge listed: slot " + i + ", from " + VRTapText(vA) + " to " + VRTapText(vB) + ", out " + VRTapText(vOut));
++			}
++			cVR_Say("ledges listed: " + lListed);
++			return;
++		}
++		if(lCommand == 120)
++		{
++			// (Testing with a stand-in headset: hanging below the ledge listed in slot run\survey.txt's first number,
++			// as a jump caught below it: helper_bunkervr_ledge.hps BunkerVR_LedgeEnter, the hand -1.)
++			int lSlot = int(cVR_SurveyNumber(0) + 0.5f);
++			cVector3f vA, vB, vOut;
++			if(BunkerVR_LedgeGet(lSlot, vA, vB, vOut) == false || VRLedgeStateOk(cLux_GetPlayer().GetCurrentStateId()) == false)
++			{
++				cVR_Say("ledge hang: no ledge in slot " + lSlot + ", or the player is not in play (state " + cLux_GetPlayer().GetCurrentStateId() + ")");
++				return;
++			}
++			BunkerVR_LedgeEnter(vA, vB, vOut, -1, (vA + vB) * 0.5f);
++			cVR_Say("ledge hang: below the ledge in slot " + lSlot);
++			return;
++		}
++		if(lCommand == 121)
++		{
++			// (Testing with a stand-in headset: the climb by hand as it stands: the player's state, whether a ledge is
++			// being climbed, its stage (0 holding or hanging, 1 the catch's blink, 2 the blink onto the top), the hands
++			// holding (1 left + 2 right), the feet, and the real eyes against the edge: cm above it and out from its face.)
++			cLuxPlayer@ pLedgePlayer = cLux_GetPlayer();
++			cCamera@ pLedgeCam = pLedgePlayer.GetCamera();
++			cMatrixf mtxHead;
++			cVector3f vEyes = VRReadRealHead(pLedgeCam, mtxHead) ? mtxHead.GetTranslation() : pLedgeCam.GetPosition();
++			cVector3f vOut = cScript_GetGlobalVarVector3f("BunkerVR_LedgeClimbOut");
++			cVector3f vEdge = BunkerVR_LedgeNearest(cScript_GetGlobalVarVector3f("BunkerVR_LedgeClimbA"), cScript_GetGlobalVarVector3f("BunkerVR_LedgeClimbB"), vEyes, 0.0f);
++			cVR_Say("ledge now: state " + pLedgePlayer.GetCurrentStateId() + ", climbing " + (VROnLedge() ? "yes" : "no") +
++					", stage " + cScript_GetGlobalVarInt("BunkerVR_LedgeClimbStage") + ", held " + cScript_GetGlobalVarInt("BunkerVR_LedgeClimbHeld") +
++					", feet " + VRTapText(pLedgePlayer.GetCharacterBody().GetFeetPosition()) + ", eyes above " + int((vEyes.y - vEdge.y) * 100.0f) +
++					" cm, out " + int(cMath_Vector3Dot(vEyes - vEdge, vOut) * 100.0f) + " cm");
++			// (And each holding hand as drawn on the edge: Prop_PlayerBody.hps VRLedgeHandNote.)
++			int lLedgeHeld = cScript_GetGlobalVarInt("BunkerVR_LedgeClimbHeld");
++			cVR_Say("ledge hands: " + ((lLedgeHeld & 1) != 0 ? cScript_GetGlobalVarString("BunkerVR_LedgeHandSay0") : "the left hand holds nothing") + "; " +
++					((lLedgeHeld & 2) != 0 ? cScript_GetGlobalVarString("BunkerVR_LedgeHandSay1") : "the right hand holds nothing"));
++			return;
++		}
++		if(lCommand == 118)
++		{
++			// (Testing with a stand-in headset: the game's Resolution Scale set for this run from run\survey.txt's first
++			// number (0.1 to 2), in memory and applied, never saved: for timing the eyes' drawing at each size.)
++			// (Applied as MenuHandler's VRApplyUserConfig does: film grain and dynamic resolution read as off.)
++			float fScale = cMath_Clamp(cVR_SurveyNumber(0), 0.1f, 2.0f);
++			cConfigFile@ pConfig = cLux_GetUserConfig();
++			bool bGrain = pConfig.GetBool("Graphics", "FilmGrainActive", true);
++			bool bDynamic = pConfig.GetBool("Screen", "DynamicResolution", false);
++			pConfig.SetFloat("Screen", "ResolutionScale", fScale);
++			pConfig.SetBool("Graphics", "FilmGrainActive", false);
++			pConfig.SetBool("Screen", "DynamicResolution", false);
++			cLux_ApplyUserConfig();
++			pConfig.SetBool("Graphics", "FilmGrainActive", bGrain);
++			pConfig.SetBool("Screen", "DynamicResolution", bDynamic);
++			cVR_Say("resolution scale set to " + BunkerVR_Fixed(fScale, 2) + " (applied, not saved)");
++			return;
++		}
++		if(lCommand == 117)
++		{
++			// (Testing with a stand-in headset: the standing lockdown wheel as it is: how far it has turned (its own
++			// count, degrees), which hand holds it with the game's button (BunkerVR_DoorHand: 1 left, 2 right) and which
++			// other hand holds its rim too (BunkerVR_DoorHand2), the player's state, and its axle (world: the hinge's
++			// pivot and pin) and its turning part's middle and size, for a test to put the hands on the rim.)
++			float fAngle = 0.0f;
++			bool bAngle = cScript_RunGlobalFunc("Lockdown_Wheel", "cScrPropWheel", "_Global_GetCurrentAngle");
++			if(bAngle) fAngle = cScript_GetGlobalReturnFloat();
++			cLuxMap@ pMap = cLux_GetCurrentMap();
++			iLuxEntity@ pEntity = pMap !is null ? pMap.GetEntityByName("Lockdown_Wheel") : null;
++			cLuxProp@ pWheel = pEntity !is null ? cLux_ToProp(pEntity) : null;
++			iPhysicsJoint@ pJoint = pWheel !is null && pWheel.GetJointNum() > 0 ? pWheel.GetJoint(0) : null;
++			iPhysicsBody@ pBody = pJoint !is null ? pJoint.GetChildBody() : null;
++			cBoundingVolume@ pBox = pBody !is null ? pBody.GetBoundingVolume() : null;
++			cVector3f vMiddle = pBox !is null ? (pBox.GetMin() + pBox.GetMax()) * 0.5f : cVector3f(0.0f);
++			cVector3f vAcross = pBox !is null ? pBox.GetMax() - pBox.GetMin() : cVector3f(0.0f);
++			cVR_Say("wheel turn: angle " + (bAngle ? ("" + int(cMath_ToDeg(fAngle))) : "unknown") + " degrees, hand " +
++					cScript_GetGlobalVarInt("BunkerVR_DoorHand") + ", other hand " + cScript_GetGlobalVarInt("BunkerVR_DoorHand2") +
++					", state " + cLux_GetPlayer().GetCurrentStateId() +
++					(pJoint !is null ? (", pivot " + VRTapText(pJoint.GetPivotPoint()) + ", pin " + VRTapText(cMath_Vector3Normalize(pJoint.GetPinDir()))) : ", no axle") +
++					(pBox !is null ? (", middle " + VRTapText(vMiddle) + ", across " + VRTapText(vAcross)) : ", no body"));
++			return;
++		}
++		if(lCommand == 111)
++		{
++			// (Testing with a stand-in headset: the grenade's pin as it stands (VRUpdateGrenadePin), where its ring is
++			// hooked at rest, its line, and where the left first finger and palm are (world), as Prop_PlayerBody.hps
++			// last measured them from the real palms: for a test to bring the finger to the ring. Last, how far the
++			// pin's place at rest as the mod takes it is from where the game's own animation last drew it.)
++			cMatrixf mtxL = cMatrixf_Identity;
++			cMatrixf mtxR = cMatrixf_Identity;
++			float fScale = 1.0f;
++			bool bL = BunkerVR_ReadFollowedPalm(0, mtxL, fScale);
++			bool bR = BunkerVR_ReadFollowedPalm(1, mtxR, fScale);
++			cVector3f vRing = cMath_MatrixMul(mtxR, cScript_GetGlobalVarVector3f("BunkerVR_PinRingInPalm"));
++			cVector3f vAxis = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxR, cScript_GetGlobalVarVector3f("BunkerVR_PinAxisInPalm")));
++			cVector3f vFinger = cMath_MatrixMul(mtxL, cScript_GetGlobalVarVector3f("BunkerVR_PinHookInPalm"));
++			cVector3f vPalm = mtxL.GetTranslation();
++			cVR_Say("pin: state " + mlVRPinState + " (" + msVRPinEntity + "), palms " + (bL ? "L" : "-") + (bR ? "R" : "-") +
++					", ring " + BunkerVR_Fixed(vRing.x, 3) + " " + BunkerVR_Fixed(vRing.y, 3) + " " + BunkerVR_Fixed(vRing.z, 3) +
++					", along " + BunkerVR_Fixed(vAxis.x, 3) + " " + BunkerVR_Fixed(vAxis.y, 3) + " " + BunkerVR_Fixed(vAxis.z, 3) +
++					", finger " + BunkerVR_Fixed(vFinger.x, 3) + " " + BunkerVR_Fixed(vFinger.y, 3) + " " + BunkerVR_Fixed(vFinger.z, 3) +
++					", left palm " + BunkerVR_Fixed(vPalm.x, 3) + " " + BunkerVR_Fixed(vPalm.y, 3) + " " + BunkerVR_Fixed(vPalm.z, 3) +
++					", pulled " + BunkerVR_Fixed(mfVRPinPullWas * 100.0f, 1) + " cm" +
++					", ring middle " + BunkerVR_Fixed(cScript_GetGlobalVarFloat("BunkerVR_PinRingGap") * 100.0f, 1) + " cm from the finger" +
++					", pin moved " + BunkerVR_Fixed(cScript_GetGlobalVarFloat("BunkerVR_PinMoved") * 100.0f, 1) + " cm" +
++					", rest " + BunkerVR_Fixed(cScript_GetGlobalVarFloat("BunkerVR_PinRestOff") * 100.0f, 2) + " cm off the game's");
++			return;
++		}
++		if(lCommand == 103 || lCommand == 104)
++		{
++			// (Testing with a stand-in headset: the hands' check that nothing stands between them and what they press or
++			// take, off (103) and on again (104), to show what it stops: Prop_PlayerBody.hps VRCanReach.)
++			cScript_SetGlobalVarBool("BunkerVR_ReachCheckOff", lCommand == 103);
++			cVR_Say("the hands' reach check " + (lCommand == 103 ? "off" : "on"));
++			return;
++		}
 +		if(lCommand == 101)
 +		{
 +			// (Testing with a stand-in headset: the game's Forward bound to run\survey.txt's first line, a key as the key
@@ -2602,11 +3214,12 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		int lState = pPlayer.GetCurrentStateId();
 +		// (The ladder is checked by name: its state keeps the normal move state, so a
 +		// head lowered on a ladder, looking down it or reaching low, would crouch the
-+		// climber, the body squashed on the rungs.)
++		// climber, the body squashed on the rungs. Nor at a ledge, which keeps it too:
++		// a head lowered to look down would drop the hanging climber's view.)
 +		bool bFree = mbCameraAnimation_Active == false && mbAttached == false &&
 +					 pPlayer.GetCurrentMoveStateId() == eMoveState_Normal &&
 +					 lState != ePlayerState_CutsceneAnimation && lState != ePlayerState_InteractiveCutsceneAnimation &&
-+					 lState != ePlayerState_Dead && lState != ePlayerState_Ladder;
++					 lState != ePlayerState_Dead && lState != ePlayerState_Ladder && lState != ePlayerState_ClimbLedge;
 +
 +		if(bKnown && bFree)
 +		{
@@ -3556,9 +4169,13 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	// BunkerVR: the gun pushes loose things it touches. The game keeps a held
 +	// gun from bumping into anything, so this looks along the barrel each
 +	// update, and whatever lies within the gun's length is shoved along with
-+	// the speed that part of the gun is moving at (and out of the gun's way).
++	// the speed that part of the gun is moving at: knocked by the gun's own
++	// weight as it is first touched, then pushed with a hand's strength (see
++	// gfVRRevolverMass). Doors, hatches and drawers are pressed by the muzzle
++	// instead (Prop_PlayerBody.hps VRHandPress).
 +	void VRPushWithGun(float afTimeStep)
 +	{
++		mfVRGunTouchAgo += afTimeStep;
 +		tString sHeld = Item_GetHeldType(eItemHandlerHand_Right);
 +		bool bGun = (sHeld == "Gun" || sHeld == "Shotgun") && Item_GetHeldState(eItemHandlerHand_Right) == 3;
 +		if(bGun == false || afTimeStep < 0.0001f)
@@ -3577,22 +4194,30 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			mbVRGunPushKnown = false;
 +			return;
 +		}
++		float fLength = sHeld == "Shotgun" ? gfVRShotgunLength : gfVRRevolverLength;
++		float fGunMass = (sHeld == "Shotgun" ? gfVRShotgunMass : gfVRRevolverMass) + gfVRGunHandMass; // (struck with the hand that grips it)
 +		
 +		// The barrel: the game fires from this body, along its Z direction.
 +		cMatrixf mtxMuzzle = pMuzzle.GetWorldMatrix();
 +		cVector3f vDir = cMath_MatrixMul3x3(mtxMuzzle, cVector3f(0.0f, 0.0f, 1.0f));
 +		if(vDir.Length() < 0.000001f) return;
 +		vDir.Normalize();
-+		cVector3f vBack = mtxMuzzle.GetTranslation() - vDir * gfVRGunLength;
++		cVector3f vBack = mtxMuzzle.GetTranslation() - vDir * fLength;
 +		
 +		if(mbVRGunPushKnown)
 +		{
 +			float fDistance = 0.0f;
 +			cVector3f vNormal = cVector3f(0);
-+			iPhysicsBody@ pHit = cLux_GetClosestBody(vBack, vDir, gfVRGunLength + 0.02f, fDistance, vNormal);
++			// (Looked for a little past the muzzle: the gun rests against loose things as a hand does, its muzzle's ball some
++			// 2.5 cm short of them: Prop_PlayerBody.hps VRGunBlock.)
++			iPhysicsBody@ pHit = cLux_GetClosestBody(vBack, vDir, fLength + gfVRGunKnockReach, fDistance, vNormal);
 +			if(pHit !is null && pHit.GetMass() > 0.0f && pHit.GetCollide() && pHit.IsCharacter() == false &&
 +				pHit.GetJointNum() == 0) // not doors, hatches, drawers or anything else on a hinge or rail
 +			{
++				bool bFirst = pHit.GetID() != m_idVRGunTouched || mfVRGunTouchAgo > gfVRGunTouchGap;
++				m_idVRGunTouched = pHit.GetID();
++				mfVRGunTouchAgo = 0.0f;
++				
 +				// How fast the touching part of the gun is moving.
 +				cVector3f vPointNow = vBack + vDir * fDistance;
 +				cVector3f vPointWas = mvVRGunBackWas + mvVRGunDirWas * fDistance;
@@ -3606,17 +4231,39 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +					vPush = vPush * (gfVRGunMaxPushSpeed / fPush);
 +					fPush = gfVRGunMaxPushSpeed;
 +				}
-+				if(fPush > 0.4f)
++				if(bFirst && fPush <= 0.3f) VRGunNote("touches " + pHit.GetName() + " (" + pHit.GetMass() + " kg) at " + fPush + " m/s: too slow to knock");
++				if(fPush > 0.3f)
 +				{
 +					// Only ever speed the thing up along the push, never hold it back.
 +					cVector3f vPushDir = vPush / fPush;
 +					float fAlready = cMath_Vector3Dot(pHit.GetVelocityAtPosition(vPointNow), vPushDir);
-+					if(fAlready < fPush)
++					float fMass = pHit.GetMass();
++					float fImpulse = 0.0f;
++					// How much of a blow the thing takes: the whole of it up to gfVRGunKnockWhole,
++					// none from gfVRGunHeavyMass (the floor holds a crate or a barrel against it).
++					float fKnock = 1.0f - BunkerVR_SmoothStep(gfVRGunKnockWhole, gfVRGunHeavyMass, fMass);
++					if(bFirst)
 +					{
-+						float fMass = pHit.GetMass();
-+						if(fMass > gfVRGunPushMass) fMass = gfVRGunPushMass;
++						// An impact with the gun's own weight: the thing takes the share of
++						// the gun's speed a blow of that much gives it.
++						if(fAlready < fPush) fImpulse = (fPush - fAlready) * fMass * fGunMass / (fGunMass + fMass) * fKnock;
++						if(fKnock < 0.001f)
++						{
++							// Too heavy to knock: felt in the hand as a solid touch.
++							VRBuzzHand(1, 0.04f, 0.5f);
++							VRGunNote("meets " + pHit.GetName() + " (" + fMass + " kg) at " + fPush + " m/s: too heavy to knock");
++						}
++					}
++					// (Kept touching, the gun now rests against it and pushes it as a hand does: Prop_PlayerBody.hps VRGunBlock.)
++					if(fImpulse > 0.0f)
++					{
 +						pHit.Enable();
-+						pHit.AddImpulseAtPosition(vPushDir * ((fPush - fAlready) * fMass * 0.25f), vPointNow);
++						pHit.AddImpulseAtPosition(vPushDir * fImpulse, vPointNow);
++						if(bFirst)
++						{
++							VRBuzzHand(1, 0.03f, cMath_Clamp(0.25f + fImpulse * 0.3f, 0.25f, 0.8f));
++							VRGunNote("knocked " + pHit.GetName() + " (" + fMass + " kg) at " + fPush + " m/s: it gains " + (fImpulse / fMass) + " m/s (" + fKnock + " of the blow)");
++						}
 +					}
 +				}
 +			}
@@ -3625,6 +4272,15 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		mvVRGunBackWas = vBack;
 +		mvVRGunDirWas = vDir;
 +		mbVRGunPushKnown = true;
++	}
++	
++	// BunkerVR: the gun's knocks into the mod's log ("SCRIPT SAYS: gun: ...", the first 40), for checks with a
++	// stand-in headset.
++	void VRGunNote(const tString &in asText)
++	{
++		if(mlVRGunNotes >= 40) return;
++		mlVRGunNotes++;
++		cVR_Say("gun: " + asText);
 +	}
 +	
 +	//------------------------------------------------------------
@@ -4228,11 +4884,29 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	// (VRUpdateLighters). Let go: shut at once, with the lighter's click.
 +	void VRLighterTrigger(int alHand, bool abHeld)
 +	{
++		bool bWasLit = alHand == 0 ? mbVRLeftLighterLit : mbVRLighterLit;
++		bool bWasOpening = mvVRLighterOpening[alHand] >= 0.0f;
 +		if(alHand == 0) mbVRLeftLighterLit = false;
 +		else mbVRLighterLit = false;
 +		mvVRLighterOpening[alHand] = -1.0f;
++		mvVRLighterClosing[alHand] = -1.0f;
 +		cLuxProp@ pLighter = VRTriggerLighter(alHand);
 +		if(pLighter is null) return;
++		// (The right hand's thumb works it: VRLighterHandMove. Let go of, the lid is shut as the thumb comes down on it,
++		// VRUpdateLighters; a lighter never opened is left as it is.)
++		// (The right hand's thumb plays the game's own sounds with it; the left hand's lighter, and a thumb left as it is,
++		// have them played at the lighter: the lid's flick open and its snap shut.)
++		bool bThumb = alHand == 1 && VRLighterHandMove(abHeld);
++		if(bThumb == false && (abHeld || bWasLit || bWasOpening))
++			pLighter.PlaySound("Sound_VRLid", abHeld ? gsVRLighterOpenSound : gsVRLighterShutSound, true, true);
++		if(alHand == 1)
++		{
++			if(abHeld == false && (bWasLit || bWasOpening))
++			{
++				mvVRLighterClosing[alHand] = 0.0f;
++				return;
++			}
++		}
 +		if(abHeld)
 +		{
 +			pLighter.PlayAnimation(gsVRLighterOpenAnim, 0.05f, false);
@@ -4245,15 +4919,110 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +				Log("BunkerVR: FIRE: the " + (alHand == 0 ? "left hand's" : "right hand's") + " lighter opens (" + gsVRLighterOpenAnim + (pOpen !is null ? " from " + BunkerVR_Fixed(gfVRLighterOpenFrom, 2) + " s" : ", NOT found") + ")\n");
 +			}
 +		}
-+		else
-+		{
-+			cScript_RunGlobalFunc(pLighter.GetName(), "cScrPropLighter", "_Global_Close");
-+			pLighter.PlayAnimation("lighter_idle_closed", 0.1f, true);
-+			for(int i = 0; i < pLighter.GetBillboardNum(); ++i)
-+				pLighter.GetBillboard(i).SetVisible(false);
-+		}
++		else VRLighterShut(pLighter);
 +	}
 +
++	// BunkerVR: a lighter shut: its lid snaps down (its own closed idle), its click, the flame out.
++	void VRLighterShut(cLuxProp@ apLighter)
++	{
++		cScript_RunGlobalFunc(apLighter.GetName(), "cScrPropLighter", "_Global_Close");
++		apLighter.PlayAnimation("lighter_idle_closed", 0.1f, true);
++		for(int i = 0; i < apLighter.GetBillboardNum(); ++i)
++			apLighter.GetBillboard(i).SetVisible(false);
++	}
++
++	// BunkerVR: the right hand's thumb on the lighter, from the game's own hand (gsVRLighterStrikeArm on the press,
++	// gsVRLighterShutArm on letting go: the same thumb's flick, each with its own sound), over the lighter's idle on the
++	// right arm, which goes on underneath (the game's lighter state plays its idle again whenever it stops: so it is
++	// only weighed down while the thumb moves, VRUpdateLighterHand). Only while the arm shows the lighter held (not while
++	// it is drawn or put away: the game's own animations then).
++	bool VRLighterHandMove(bool abStrike)
++	{
++		if(cVR_Active() == false) return false;
++		if(VRLighterArmIdle() == false)
++		{
++			if(mlVRLighterNotes < 20)
++			{
++				mlVRLighterNotes++;
++				Log("BunkerVR: FIRE: the right hand's thumb left as it is (the arm is not in the lighter's idle)\n");
++			}
++			return false;
++		}
++		VRLighterHandStop();
++		tString sAnim = abStrike ? gsVRLighterStrikeArm : gsVRLighterShutArm;
++		float fSpeed = abStrike ? gfVRLighterStrikeSpeed : gfVRLighterShutSpeed;
++		PlayAnimation(sAnim, false, gfVRLighterHandFade, fSpeed, 0.0f, "", true);
++		msVRLighterHand = sAnim;
++		mfVRLighterHandFor = 0.0f;
++		mfVRLighterHandSpan = gfVRLighterThumbDone / fSpeed;
++		mbVRLighterHandOut = false;
++		if(mlVRLighterNotes < 20)
++		{
++			mlVRLighterNotes++;
++			Log("BunkerVR: FIRE: the right hand's thumb " + (abStrike ? "flicks the lid and strikes the wheel" : "pushes the lid shut") + " (" + sAnim + ")\n");
++		}
++		return true;
++	}
++
++	// BunkerVR: is the right arm showing the lighter held (only its idle in the arm's layer)?
++	bool VRLighterArmIdle()
++	{
++		uint lCount = mvAnimationLayers[ePlayerBodyAnimationLayer_RightArm].mvCurrentAnimations.length();
++		if(lCount == 0) return false;
++		for(uint i = 0; i < lCount; ++i)
++		{
++			tString sNow = mvAnimationLayers[ePlayerBodyAnimationLayer_RightArm].mvCurrentAnimations[i];
++			if(sNow != "tool_lighter_idle" && sNow != "tool_lighter_idle_lit") return false;
++		}
++		return true;
++	}
++
++	// BunkerVR: the thumb's move over the idle, every update: the idle weighed down as the move comes in, the move
++	// faded out at its end (the thumb back where the idle has it) and the idle whole again. Stopped at once if the arm
++	// leaves the lighter's idle (put away, a scene).
++	void VRUpdateLighterHand(float afTimeStep)
++	{
++		if(msVRLighterHand == "") return;
++		cAnimationState@ pMove = GetAnimationState(msVRLighterHand);
++		if(pMove is null || VRLighterArmIdle() == false || Item_GetHeldType(eItemHandlerHand_Right) != "Lighter")
++		{
++			VRLighterHandStop();
++			return;
++		}
++		mfVRLighterHandFor += afTimeStep;
++		if(mbVRLighterHandOut == false && mfVRLighterHandFor >= mfVRLighterHandSpan - gfVRLighterHandFadeOut)
++		{
++			pMove.FadeOut(gfVRLighterHandFadeOut);
++			mbVRLighterHandOut = true;
++		}
++		float fMove = cMath_Clamp(pMove.GetWeight(), 0.0f, 1.0f);
++		VRLighterIdleWeight(1.0f - fMove);
++		if(mfVRLighterHandFor >= mfVRLighterHandSpan + 0.02f) VRLighterHandStop();
++	}
++
++	// BunkerVR: the thumb's move stopped, the lighter's idle whole again.
++	void VRLighterHandStop()
++	{
++		if(msVRLighterHand == "") return;
++		cAnimationState@ pMove = GetAnimationState(msVRLighterHand);
++		if(pMove !is null)
++		{
++			pMove.SetWeight(0.0f);
++			pMove.SetActive(false);
++		}
++		msVRLighterHand = "";
++		VRLighterIdleWeight(1.0f);
++	}
++
++	// BunkerVR: the weight of the lighter's idle on the right arm (every animation in that layer).
++	void VRLighterIdleWeight(float afWeight)
++	{
++		for(uint i = 0; i < mvAnimationLayers[ePlayerBodyAnimationLayer_RightArm].mvCurrentAnimations.length(); ++i)
++		{
++			cAnimationState@ pIdle = GetAnimationState(mvAnimationLayers[ePlayerBodyAnimationLayer_RightArm].mvCurrentAnimations[i]);
++			if(pIdle !is null && pIdle.IsFading() == false) pIdle.SetWeight(afWeight);
++		}
++	}
 +	// BunkerVR: the lighters between their trigger's presses (see
 +	// VRLighterTrigger), every update. An opening lighter lights
 +	// gfVRLighterLightAt after the press (the lighter's own script: the click,
@@ -4272,10 +5041,38 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			{
 +				mvVRLighterID[lHand] = idLighter;
 +				mvVRLighterOpening[lHand] = -1.0f;
++				mvVRLighterClosing[lHand] = -1.0f;
 +				if(lHand == 0) mbVRLeftLighterLit = false;
 +				else mbVRLighterLit = false;
 +			}
 +			if(pLighter is null) continue;
++
++			// (Let go of: the lid swings back along its opening arc as the thumb comes down on it, then it is shut, the flame
++			// out, with a light tick.)
++			if(mvVRLighterClosing[lHand] >= 0.0f)
++			{
++				float fShutWas = mvVRLighterClosing[lHand];
++				float fShutNow = fShutWas + afTimeStep;
++				mvVRLighterClosing[lHand] = fShutNow;
++				if(fShutNow >= gfVRLighterLidFrom + gfVRLighterLidFor)
++				{
++					mvVRLighterClosing[lHand] = -1.0f;
++					VRLighterShut(pLighter);
++					VRBuzzHand(lHand, 0.015f, 0.35f);
++				}
++				else if(fShutNow >= gfVRLighterLidFrom)
++				{
++					if(fShutWas < gfVRLighterLidFrom) pLighter.PlayAnimation(gsVRLighterOpenAnim, 0.03f, false);
++					cAnimationState@ pLid = pLighter.GetMeshEntity().GetAnimationStateFromName(gsVRLighterOpenAnim);
++					if(pLid !is null)
++					{
++						pLid.SetPaused(true);
++						float fShare = (fShutNow - gfVRLighterLidFrom) / gfVRLighterLidFor;
++						pLid.SetTimePosition(gfVRLighterLidOpenAt - (gfVRLighterLidOpenAt - gfVRLighterOpenFrom) * fShare);
++					}
++				}
++				continue;
++			}
 +
 +			if(mvVRLighterOpening[lHand] >= 0.0f)
 +			{
@@ -4288,6 +5085,8 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +					if(lHand == 0) mbVRLeftLighterLit = true;
 +					else mbVRLighterLit = true;
 +					mfVRLighterLookWait = 0.0f;
++					// (The strike felt: a short blunt pulse as the wheel turns and the flame catches.)
++					VRBuzzHand(lHand, 0.035f, 0.55f);
 +				}
 +				if(fNow >= gfVRLighterSettleAt)
 +				{
@@ -4314,6 +5113,7 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			}
 +		}
 +		VRUpdateLeftLighterPose();
++		VRUpdateLighterHand(afTimeStep);
 +	}
 +
 +	// BunkerVR: while the game's lighter is in the left hand for the torch's
@@ -4586,14 +5386,17 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		mvVRTapHintAt = vEnd;
 +
 +		// The left hand: a fresh squeeze at the handle takes it (the left hand holding nothing of the game's, or the
-+		// lantern: VRLeftHandFreeToWork); let go, or pulled away from the tap, it lets go.
++		// lantern: VRLeftHandFreeToWork), holding the rod where the palm is. It lets go when the squeeze ends, when the
++		// real hand stays gfVRTapSlip from where it is drawn on the rod for gfVRTapSlipTime (pulled well past what the
++		// lever can follow, or the player walked away), or when its controller is unseen for gfVRTapLostTime. A pull the
++		// lever can't follow (up, along the rod, on past fully open) leaves the hand drawn on the rod, as a real hand
++		// keeps hold of a handle that has reached its stop.
 +		float fCurl = BunkerVR_HandCurl(0);
 +		bool bSqueeze = fCurl > (mbVRTapSqueezeWas ? gfVRLidLetGo : gfVRLidSqueeze);
 +		bool bFresh = bSqueeze && mbVRTapSqueezeWas == false;
 +		mbVRTapSqueezeWas = bSqueeze;
 +		cMatrixf mtxPalm;
-+		float fArmScale;
-+		bool bPalm = BunkerVR_ReadFollowedPalm(0, mtxPalm, fArmScale);
++		bool bPalm = VRTapRealPalm(mtxPalm);
 +		cVector3f vPalm = mtxPalm.GetTranslation();
 +		if(mbVRTapHeld == false && bFresh && bPalm && bNear && VRLeftHandFreeToWork())
 +		{
@@ -4603,38 +5406,71 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			if(fNear <= gfVRTapReach)
 +			{
 +				mbVRTapHeld = true;
-+				m_vVRTapPalmWas = vPalm;
 +				mfVRTapHand = mfVRTapAngle;
-+				// (The way a pull goes from here: back towards where the player stands, level, and down, 2 to 1.)
-+				cVector3f vBack = pPlayer.GetCharacterBody().GetPosition() - vPalm;
-+				vBack = vBack - vUp * cMath_Vector3Dot(vBack, vUp);
-+				m_vVRTapPullWay = cMath_Vector3Normalize(cMath_Vector3Normalize(vBack) - vUp * 0.5f);
++				mfVRTapHandTake = mfVRTapAngle;
++				mbVRTapTurnRefSet = false;
++				mfVRTapApart = 0.0f;
++				mfVRTapLost = 0.0f;
++				// Where on the rod it holds (the palm's nearest point, no nearer the hub than gfVRTapGripMin), and the side the
++				// hand came from, square to the rod, in the lever's own terms (along, up, across), so it turns with the lever.
++				cVector3f vRod = vEnd - vHub;
++				float fRodLength = vRod.Length();
++				cVector3f vRodWay = vRod / cMath_Max(fRodLength, 0.001f);
++				mfVRTapGripAlong = cMath_Clamp(cMath_Vector3Dot(vPalm - vHub, vRodWay), gfVRTapGripMin, fRodLength);
++				cVector3f vFromRod = vPalm - (vHub + vRodWay * mfVRTapGripAlong);
++				vFromRod = vFromRod - vRodWay * cMath_Vector3Dot(vFromRod, vRodWay);
++				cVector3f vCameFrom = vFromRod.Length() > 0.01f ? cMath_Vector3Normalize(vFromRod) : vUp;
++				cVector3f vAlongLevel = VRFinaleLevel(vRod, vUp);
++				cVector3f vAcrossLever = cMath_Vector3Cross(vAlongLevel, vUp);
++				m_vVRTapOutInLever = cVector3f(cMath_Vector3Dot(vCameFrom, vAlongLevel), cMath_Vector3Dot(vCameFrom, vUp), cMath_Vector3Dot(vCameFrom, vAcrossLever));
 +
 +				VRBuzzHand(0, 0.03f, 0.5f);
-+				VRTapNote("the left hand takes the lever (" + int(fNear * 100.0f + 0.5f) + " cm from its handle; open " + int(mfVRTapAngle * 57.3f + 0.5f) + " degrees)");
++				VRTapNote("the left hand takes the lever (" + int(fNear * 100.0f + 0.5f) + " cm from its handle, holding it " + int(mfVRTapGripAlong * 100.0f + 0.5f) +
++						  " cm out; open " + int(mfVRTapAngle * 57.3f + 0.5f) + " degrees)");
 +			}
 +		}
-+		else if(mbVRTapHeld && (bSqueeze == false || bPalm == false || (vPalm - m_mtxVRTapDrawn.GetTranslation()).Length() > gfVRTapSlip))
++		else if(mbVRTapHeld)
 +		{
-+			mbVRTapHeld = false;
-+			VRTapNote("the left hand lets go of the lever (" + (bSqueeze ? "pulled away" : "let go") + ", open " + int(mfVRTapAngle * 57.3f + 0.5f) + " degrees): it springs shut");
++			if(bPalm) mfVRTapLost = 0.0f;
++			else mfVRTapLost += afTimeStep;
++			if(bPalm && (vPalm - m_mtxVRTapDrawn.GetTranslation()).Length() > gfVRTapSlip) mfVRTapApart += afTimeStep;
++			else mfVRTapApart = 0.0f;
++			tString sWhy = "";
++			if(bSqueeze == false) sWhy = "let go";
++			else if(mfVRTapApart > gfVRTapSlipTime) sWhy = "pulled away";
++			else if(mfVRTapLost > gfVRTapLostTime) sWhy = "its controller unseen";
++			if(sWhy != "")
++			{
++				mbVRTapHeld = false;
++				VRTapNote("the left hand lets go of the lever (" + sWhy + ", open " + int(mfVRTapAngle * 57.3f + 0.5f) + " degrees): it springs shut");
++			}
 +		}
 +
-+		// Turned by the hand's pull: opened by how far the hand has moved back towards the player and down since it took
-+		// the lever (m_vVRTapPullWay), gfVRTapPullPerTurn per radian; pushed back, closed. A natural pull goes mostly
-+		// along the lever towards the player and down (say 20 cm along and 11 cm down, with only 3 cm the way the knob
-+		// swings), so the knob's swing alone would hardly turn it. Don't use the hand's angle about the hub either: the
-+		// grip lies 7.7 cm from the hub, so that angle swings wildly as the hand passes it. Standing in front of the tap,
-+		// the pull towards the player is the knob's own swing.
-+		// Between shut and fully open the tap has weight: tight at first, then loose, then tight again as it closes.
-+		// Shut, it gives only once the hand is gfVRTapBreak past it, then frees and catches the hand up; freed, it
-+		// follows the hand gfVRTapFree behind (its friction); over its last gfVRTapSeat of closing it tightens, until at
-+		// shut the hand is gfVRTapBreak past it, and it seats. The hand's turn is kept as where it would have the lever
-+		// (mfVRTapHand), never further from where the lever goes than its tightness there.
++		// Turned by the hand going round the lever's upright: the lever turns as far about its upright as the palm has
++		// gone round it since it took hold (its place from the upright, level), as a real lever goes round with the hand
++		// pulling it, wherever on the rod the hand holds. Any pull that carries the hand round opens it, whichever way
++		// the player stands; a pull up, or along the rod, or a twist of the wrist, turns it no further. (Before, a point
++		// at the knob kept where it was from the hand was followed instead: a hand holding the rod nearer the hub then
++		// turned it less than itself, 26 degrees for 43, and the drawn hand fell behind the real one.) A palm nearer the
++		// upright than gfVRTapGripNear leaves it where it is (its angle about it means nothing there).
++		// Between shut and fully open the tap has weight: shut, it gives only once the hand is gfVRTapBreak past it,
++		// then frees and follows the hand (gfVRTapFree behind); over its last gfVRTapSeat of closing it tightens, until
++		// at shut the hand is gfVRTapBreak past it, and it seats. The hand's turn is kept as where it would have the
++		// lever (mfVRTapHand), never further from where the lever goes than its tightness there.
 +		if(mbVRTapHeld)
 +		{
-+			mfVRTapHand += cMath_Vector3Dot(vPalm - m_vVRTapPalmWas, m_vVRTapPullWay) / gfVRTapPullPerTurn;
-+			m_vVRTapPalmWas = vPalm;
++			cVector3f vToPalm = vPalm - vHub;
++			cVector3f vToPalmFlat = vToPalm - vUp * cMath_Vector3Dot(vToPalm, vUp);
++			if(bPalm && vToPalmFlat.Length() >= gfVRTapGripNear)
++			{
++				if(mbVRTapTurnRefSet == false)
++				{
++					mbVRTapTurnRefSet = true;
++					m_vVRTapPalmFlatTake = vToPalmFlat;
++					mfVRTapHandTake = mfVRTapHand;
++				}
++				mfVRTapHand = mfVRTapHandTake + gfVRTapTurnSign * BunkerVR_AngleAbout(vUp, m_vVRTapPalmFlatTake, vToPalmFlat);
++			}
 +			// Where the lever goes: freed by the hand far enough past it shut; seated again at shut.
 +			if(mbVRTapFreed == false && mfVRTapHand > mfVRTapAngle + gfVRTapBreak)
 +			{
@@ -4666,39 +5502,24 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +				VRBuzzHand(0, 0.04f, 0.12f + 0.4f * fStrain);
 +			}
 +
-+			// Drawn holding its handle as a closed fist, pulling it around rather than twisting it with the wrist, at
-+			// gvVRTapHandAt (a place taken from a real hand posed on the handle). From the lever's other side, mirrored:
-+			// its place moves to the lever's other side, and it is turned about the upright so that the wrist still comes
-+			// from the player's side.
-+			cVector3f vEndNow = vHub + cMath_MatrixMul3x3(BunkerVR_TurnBy(vUp * (gfVRTapTurnSign * mfVRTapAngle)), vShut);
-+			cVector3f vAlongLever = VRFinaleLevel(vEndNow - vHub, vUp);
-+			cVector3f vAcross = cMath_Vector3Cross(vAlongLever, vUp);
-+			cVector3f vOut = cMath_Vector3Normalize(VRTapLeverWay(gvVRTapHandOut, vAlongLever, vUp, vAcross));
-+			cVector3f vFinger = VRTapLeverWay(gvVRTapHandFinger, vAlongLever, vUp, vAcross);
-+			vFinger = cMath_Vector3Normalize(vFinger - vOut * cMath_Vector3Dot(vFinger, vOut));
-+			cVector3f vWrist = cMath_Vector3Cross(vOut, vFinger);
-+			cVector3f vHandAt = gvVRTapHandAt;
-+			if(VRTapSide(vHub, vAcross) < 0.0f)
++			// Drawn holding the rod where it took hold, as a hand holds a door's pull bar or a wheel's rim
++			// (BunkerVR_HoldBar): a fist closed round the rod, the rod along the fist's line, turning about the rod with
++			// the controller no further than gfVRTapBarTurnMax either side of the side it came from, and going round with
++			// the lever. (Before, it was drawn in one set pose 10 cm out on the rod, palm down, wherever the real hand was.)
++			// While its controller is unseen it is left where it was last drawn.
++			if(bPalm)
 +			{
-+				vHandAt.z = -vHandAt.z;
-+				cVector3f vWristFlat = VRFinaleLevel(vWrist, vUp);
-+				cVector3f vMirror = vWristFlat - vAcross * (2.0f * cMath_Vector3Dot(vWristFlat, vAcross));
-+				cMatrixf mtxSide = BunkerVR_TurnBy(vUp * BunkerVR_AngleAbout(vUp, vWristFlat, vMirror));
-+				vOut = cMath_MatrixMul3x3(mtxSide, vOut);
-+				vFinger = cMath_MatrixMul3x3(mtxSide, vFinger);
-+				vWrist = cMath_MatrixMul3x3(mtxSide, vWrist);
++				cVector3f vEndNow = vHub + cMath_MatrixMul3x3(BunkerVR_TurnBy(vUp * (gfVRTapTurnSign * mfVRTapAngle)), vShut);
++				cVector3f vRodNow = vEndNow - vHub;
++				cVector3f vRodWay = vRodNow / cMath_Max(vRodNow.Length(), 0.001f);
++				cVector3f vAlongLever = VRFinaleLevel(vRodNow, vUp);
++				cVector3f vAcross = cMath_Vector3Cross(vAlongLever, vUp);
++				cVector3f vCameFrom = cMath_Vector3Normalize(VRTapLeverWay(m_vVRTapOutInLever, vAlongLever, vUp, vAcross));
++				cMatrixf mtxHand = BunkerVR_HoldBar(mtxPalm, vHub + vRodWay * mfVRTapGripAlong, vRodWay * 2.0f, vCameFrom, gfVRTapBarTurnMax);
++				VRLeftFitPublish(mtxHand);
++				VRHandFingers(0, gvVRFistFingers);
++				m_mtxVRTapDrawn = mtxHand;
 +			}
-+			// (The left palm's x out of its palm, y towards the first finger, z towards the wrist: set as rows, then turned
-+			// over, as a matrix's SetRight, SetUp and SetForward set its rows.)
-+			cMatrixf mtxRows = cMatrixf_Identity;
-+			mtxRows.SetRight(vOut);
-+			mtxRows.SetUp(vFinger);
-+			mtxRows.SetForward(vWrist);
-+			cMatrixf mtxHand = cMath_MatrixInverse(mtxRows);
-+			mtxHand.SetTranslation(vHub + VRTapLeverWay(vHandAt, vAlongLever, vUp, vAcross));
-+			VRLeftFitPublish(mtxHand);
-+			VRHandFingers(0, gvVRFistFingers);
-+			m_mtxVRTapDrawn = mtxHand;
 +		}
 +		// Let go, it springs shut, and is seated there again (tight to open again).
 +		else if(mfVRTapAngle > 0.0f)
@@ -4814,6 +5635,18 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	}
 +
 +
++	// The real left palm, where the controller is (BunkerVR_ReadFollowedPalm with the drawn hand's being held back off a
++	// surface taken out again: near the tap's body a free hand is held back, and that stops once the tap holds it, so the
++	// held-back palm would jump as the hand takes hold). False when the left palm isn't followed.
++	bool VRTapRealPalm(cMatrixf &out a_mtxPalm)
++	{
++		float fArmScale;
++		if(BunkerVR_ReadFollowedPalm(0, a_mtxPalm, fArmScale) == false) return false;
++		cVector3f vBack = cScript_GetGlobalVarVector3f("BunkerVR_HandBack0");
++		if(vBack.Length() < 0.6f) a_mtxPalm.SetTranslation(a_mtxPalm.GetTranslation() - vBack);
++		return true;
++	}
++
 +	// How far behind the hand the fuel tap's lever goes closing, where it stands (afAngle, radians open): its friction,
 +	// and over its last gfVRTapSeat tighter and tighter, to gfVRTapBreak at shut.
 +	float VRTapCloseLag(float afAngle)
@@ -4873,12 +5706,22 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		cBoneState@ pSocket = pBodyMesh !is null ? pBodyMesh.GetBoneStateFromName("j_L_HandSocket") : null;
 +		float fDrawnOff = mbVRTapHeld && pSocket !is null ? (pSocket.GetWorldPosition() - m_mtxVRTapDrawn.GetTranslation()).Length() : -1.0f;
 +		float fFromRod = mbVRTapHeld ? BunkerVR_DistanceToSegment(m_mtxVRTapDrawn.GetTranslation(), vHub, vEnd) : -1.0f;
++		// (And, held: the real left palm from the hand drawn on the rod, how far out it holds, and how well the drawn
++		// fist's line lies along the rod: 1 along it.)
++		cMatrixf mtxLeft;
++		bool bLeft = VRTapRealPalm(mtxLeft);
++		float fRealOff = mbVRTapHeld && bLeft ? (mtxLeft.GetTranslation() - m_mtxVRTapDrawn.GetTranslation()).Length() : -1.0f;
++		cVector3f vRodWay = cMath_Vector3Normalize(vEnd - vHub);
++		float fFistAlong = mbVRTapHeld ? cMath_Abs(cMath_Vector3Dot(cMath_Vector3Normalize(cMath_MatrixMul3x3(m_mtxVRTapDrawn, cVector3f(0.0f, 0.866f, -0.5f))), vRodWay)) : -1.0f;
 +		cVR_Say("tap: " + pTap.GetName() + " open " + int(mfVRTapAngle * 57.3f + 0.5f) + " degrees, the hand at " + int(mfVRTapHand * 57.3f + (mfVRTapHand < 0.0f ? -0.5f : 0.5f)) +
 +			", freed " + (mbVRTapFreed ? "yes" : "no") + ", the left hand drawn " + BunkerVR_Fixed(fDrawnOff * 100.0f, 1) + " cm from its place on the handle, its palm " +
 +			BunkerVR_Fixed(fFromRod * 100.0f, 1) + " cm from the rod, held " + (mbVRTapHeld ? "yes" : "no") +
 +			", runs " + (mbVRTapRunning ? "yes" : "no") + ", fill " + BunkerVR_Fixed(mfVRTapFill, 2) + "; hub " + VRTapText(vHub) +
 +			"; spout " + VRTapText(cMath_MatrixMul(mtxTap, gvVRTapSpout)) + "; handle end " + VRTapText(vEnd) + "; lever bone x " + VRTapText(vLeverX) +
-+			"; the right hand holds '" + sHeld + "', its neck " + VRTapText(vNeck) + ", the right palm " + VRTapText(vPalm));
++			"; the right hand holds '" + sHeld + "', its neck " + VRTapText(vNeck) + ", the right palm " + VRTapText(vPalm) +
++			"; the real left palm " + BunkerVR_Fixed(fRealOff * 100.0f, 1) + " cm from the drawn hand, holding it " + BunkerVR_Fixed(mfVRTapGripAlong * 100.0f, 1) +
++			" cm out, its fist along the rod " + BunkerVR_Fixed(fFistAlong, 2) + "; turned from the palm at " + VRTapText(vHub + m_vVRTapPalmFlatTake) +
++			" (level with the hub), the hand then at " + BunkerVR_Fixed(cMath_ToDeg(mfVRTapHandTake), 1));
 +	}
 +
 +	// BunkerVR, for testing (script 92): thin upright pins (the test map's plain blocks) standing on the fuel tap's
@@ -6517,6 +7360,299 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		Log("BunkerVR: FLARE: " + asText + "\n");
 +	}
 +
++	// BunkerVR: the grenade's pin, pulled by the left first finger (see "the grenades' pin
++	// and ring" in helper_bunkervr_items.hps). A grenade or gas grenade in the right hand,
++	// the left hand empty: the left first finger at the ring (within gfBunkerVR_PinTake of
++	// where a finger hooks through it; the ring in the right palm's terms and the finger in
++	// the left's, as Prop_PlayerBody.hps measured them on the last frame it drew:
++	// VRUpdateGrenadeInHand) is told to the mod (cVR_LeftAtPump, as for the flare's cap),
++	// so that a left squeeze there, grip or trigger, takes the ring, never the lantern at
++	// the chest; the mod then says the hand holds it (VRLeftHoldsTool). The hand is posed
++	// with that finger hooked through the ring (glVRWorkGrenadeRing, "BunkerVR_PinHooked")
++	// and drawn with it there. Only a pull outward along the pin's line draws it (from the
++	// furthest in the finger has been: BunkerVR_PinOutward); across the line the ring
++	// swivels a little and then the finger slips off it, the pin still in. Pulled out, the
++	// pin creeps while the drawn hand moves only a share of the pull (BunkerVR_PinDrawn),
++	// with rising ticks; then it gives (a click in both hands, the game's pin sound at the
++	// grenade) and drags out of the fuse a little slower than the hand, a light tick every
++	// few millimeters; out (slid its whole length), the grenade is live (cVR_PinOut, a last
++	// click) and the hand eases back onto the real one. The pin stays on the finger,
++	// hanging from it, until the hand opens: then it is gone. Let go before it is out, it
++	// goes back in.
++	// What Prop_PlayerBody.hps draws: "BunkerVR_PinDraw" (0 the game's own pin, 1 drawn
++	// out "BunkerVR_PinSlide" cm of the model with its ring on the finger, 2 hanging from
++	// the finger the way "BunkerVR_PinHang" says, 3 gone). Logged as "BunkerVR pin:".
++	void VRUpdateGrenadePin(float afTimeStep)
++	{
++		tString sType = Item_GetHeldType(eItemHandlerHand_Right);
++		bool bGrenade = cLux_GetCurrentMap() !is null && (sType == "Grenade" || sType == "GasGrenade");
++		tString sEntity = bGrenade ? Item_GetHeldEntity(eItemHandlerHand_Right) : "";
++		if(sEntity != msVRPinEntity)
++		{
++			// (Another grenade in the hand, or none: whatever the last one's pin was doing is over.)
++			if(mlVRPinState == 1 || mlVRPinState == 2) VRPinNote("the grenade left the hand with its pin " + (mlVRPinState == 1 ? "half drawn" : "on the finger"));
++			VRPinLetGo();
++			msVRPinEntity = sEntity;
++			mlVRPinState = 0;
++		}
++		cScript_SetGlobalVarString("BunkerVR_PinEntity", sEntity);
++		cScript_SetGlobalVarInt("BunkerVR_PinDraw", mlVRPinState == 3 ? 3 : 0);
++		cScript_SetGlobalVarInt("BunkerVR_PinHooked", 0);
++		if(bGrenade == false || mlVRPinState == 3) return;
++
++		// The ring and the left first finger, from each real palm now.
++		int lStamp = cScript_GetGlobalVarInt("BunkerVR_PinMeasureStamp");
++		if(lStamp != mlVRPinMeasureSeen)
++		{
++			mlVRPinMeasureSeen = lStamp;
++			mlVRPinMeasureStale = 0;
++		}
++		else if(mlVRPinMeasureStale < 100) mlVRPinMeasureStale++;
++		bool bKnown = lStamp != 0 && mlVRPinMeasureStale < 4 && cScript_GetGlobalVarString("BunkerVR_PinMeasureEntity") == sEntity;
++		cMatrixf mtxLeft = cMatrixf_Identity;
++		cMatrixf mtxRight = cMatrixf_Identity;
++		float fArmScale = 1.0f;
++		bool bLeft = Item_GetHeldType(eItemHandlerHand_Left) == "" && BunkerVR_ReadFollowedPalm(0, mtxLeft, fArmScale);
++		bool bRight = BunkerVR_ReadFollowedPalm(1, mtxRight, fArmScale);
++		bool bLeftOn = VRLeftHoldsTool();
++		bool bLeftTook = bLeftOn && mbVRPinLeftOnWas == false;
++		mbVRPinLeftOnWas = bLeftOn;
++		cVector3f vRing = cMath_MatrixMul(mtxRight, cScript_GetGlobalVarVector3f("BunkerVR_PinRingInPalm"));
++		cVector3f vFinger = cMath_MatrixMul(mtxLeft, cScript_GetGlobalVarVector3f("BunkerVR_PinHookInPalm"));
++		cVector3f vAlong = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxRight, cScript_GetGlobalVarVector3f("BunkerVR_PinAxisInPalm")));
++		float fCm = cScript_GetGlobalVarFloat("BunkerVR_PinCm");
++		float fTravel = BunkerVR_PinTravel(sType) * fCm;
++		bool bMeasured = bKnown && bLeft && bRight && fCm > 0.0001f;
++
++		if(mlVRPinState == 0)
++		{
++			float fOff = (vFinger - vRing).Length();
++			bool bAt = bMeasured && fOff <= gfBunkerVR_PinTake;
++			if(bAt || mbVRPinAtWas) cVR_LeftAtPump(bAt);
++			if(bAt && mbVRPinAtWas == false) VRPinNote("the left first finger is at the ring (" + BunkerVR_Fixed(fOff * 100.0f, 1) + " cm from where it hooks): a squeeze takes it");
++			if(bLeftTook && bMeasured && (bAt || mbVRPinAtWas))
++			{
++				// (Where the finger is drawn hooked, from where the real one is, in the right palm's terms: it moves with the
++				// grenade. The pull is measured from the finger as it was here, in the palm's terms: the hook's pose, which
++				// comes next, bends it a centimeter or so further into the palm.)
++				mvVRPinSnapIn = cMath_MatrixMul3x3(cMath_MatrixInverse(mtxRight), vRing - vFinger);
++				mvVRPinFingerIn = cScript_GetGlobalVarVector3f("BunkerVR_PinHookInPalm");
++				mlVRPinState = 1;
++				mlVRPinTicks = 0;
++				mlVRPinDrags = 0;
++				mbVRPinGave = false;
++				mfVRPinPullWas = 0.0f;
++				mfVRPinInWas = 0.0f;
++				VRBuzzHand(0, 0.015f, 0.35f);
++				VRPinNote("the left first finger hooks the ring (" + BunkerVR_Fixed(fOff * 100.0f, 1) + " cm from where it hooks: drawn there)");
++			}
++			mbVRPinAtWas = bAt;
++			if(mlVRPinState == 0) return;
++		}
++
++		// Held: let go of, the pin goes back in, or (out) is gone with the open hand.
++		if(bLeftOn == false || (mlVRPinState == 1 && bMeasured == false))
++		{
++			if(mlVRPinState == 2)
++			{
++				mlVRPinState = 3;
++				cScript_SetGlobalVarInt("BunkerVR_PinDraw", 3);
++				VRPinNote("the hand opens: the pin is let go of");
++			}
++			else
++			{
++				mlVRPinState = 0;
++				VRPinNote((bLeftOn ? "the hands are no longer followed" : "let go of") + " " + BunkerVR_Fixed(mfVRPinPullWas * 100.0f, 1) +
++						  " cm into the pull, before it came out: it stays in");
++			}
++			VRPinLetGo();
++			return;
++		}
++		cVR_LeftAtPump(true);
++		cScript_SetGlobalVarInt("BunkerVR_PinHooked", 1);
++		cVector3f vSnap = cMath_MatrixMul3x3(mtxRight, mvVRPinSnapIn);
++		cVector3f vFingerTook = cMath_MatrixMul(mtxLeft, mvVRPinFingerIn); // (the real finger, as it was when it hooked the ring)
++
++		if(mlVRPinState == 1)
++		{
++			// (Only the pull outward along the pin's line draws it, counted from the furthest in the finger has been: a
++			// hand still reaching in after the take draws nothing. Across the line the ring swivels a little, then the
++			// finger slips off it.)
++			cVector3f vPull = vFingerTook + vSnap - vRing;
++			float fAlong = cMath_Vector3Dot(vPull, vAlong);
++			if(fAlong < mfVRPinInWas) mfVRPinInWas = fAlong;
++			float fOut = BunkerVR_PinOutward(fAlong, mfVRPinInWas);
++			cVector3f vAcross = BunkerVR_PinAcross(vPull, vAlong);
++			if(vAcross.Length() > gfBunkerVR_PinSlip)
++			{
++				mlVRPinState = 0;
++				VRBuzzHand(0, 0.015f, 0.3f);
++				VRPinNote("the finger slips off the ring (" + BunkerVR_Fixed(vAcross.Length() * 100.0f, 1) + " cm across the pin's line, " +
++						  BunkerVR_Fixed(fOut * 100.0f, 1) + " cm out): it stays in");
++				VRPinLetGo();
++				return;
++			}
++			float fDrawn = BunkerVR_PinDrawn(fOut, fTravel);
++			// Rising ticks while it holds; then it gives, and drags out with a light tick at every few millimeters.
++			int lTicks = int(fOut / (gfBunkerVR_PinStick / float(glVRPinHoldTicks)));
++			if(lTicks > glVRPinHoldTicks) lTicks = glVRPinHoldTicks;
++			if(fOut <= gfBunkerVR_PinStick && lTicks > mlVRPinTicks)
++			{
++				VRBuzzHand(0, 0.012f, 0.2f + 0.12f * float(lTicks));
++				VRBuzzHand(1, 0.01f, 0.1f + 0.05f * float(lTicks));
++			}
++			if(lTicks > mlVRPinTicks) mlVRPinTicks = lTicks;
++			if(fOut > gfBunkerVR_PinStick && mbVRPinGave == false)
++			{
++				mbVRPinGave = true;
++				VRBuzzHand(0, 0.02f, 0.8f);
++				VRBuzzHand(1, 0.015f, 0.45f);
++				VRPinSound(sEntity);
++				VRPinNote("the pin gives (pulled " + BunkerVR_Fixed(fOut * 100.0f, 1) + " cm out): it drags out");
++			}
++			if(mbVRPinGave)
++			{
++				int lDrags = int((fDrawn - gfBunkerVR_PinGive * gfBunkerVR_PinStick) / gfVRPinDragTick);
++				if(lDrags > mlVRPinDrags)
++				{
++					mlVRPinDrags = lDrags;
++					VRBuzzHand(0, 0.008f, 0.3f);
++					VRBuzzHand(1, 0.006f, 0.12f);
++				}
++			}
++			mfVRPinPullWas = fOut;
++			cVector3f vShift = vRing + vAlong * fDrawn + BunkerVR_PinAcrossDrawn(vAcross) - vFinger;
++			VRLeftFitPublish(VRPinDrawnPalm(mtxLeft, vShift));
++			cScript_SetGlobalVarInt("BunkerVR_PinDraw", 1);
++			cScript_SetGlobalVarFloat("BunkerVR_PinSlide", BunkerVR_PinSlide(fOut, fTravel) / fCm);
++			if(BunkerVR_PinIsOut(fOut, fTravel) == false) return;
++			mlVRPinState = 2;
++			mfVRPinFreeFor = 0.0f;
++			mvVRPinOutShift = vShift;
++			mvVRPinHang = vAlong * -1.0f;
++			cScript_SetGlobalVarVector3f("BunkerVR_PinHang", mvVRPinHang);
++			cVR_PinOut();
++			VRBuzzHand(0, 0.02f, 0.6f);
++			float fPull = vPull.Length();
++			cVector3f vWay = fPull > 0.0005f ? vPull * (1.0f / fPull) : vAlong;
++			VRPinNote("the pin is out (pulled " + BunkerVR_Fixed(fOut * 100.0f, 1) + " cm, " + int(cMath_ToDeg(cMath_ACos(cMath_Clamp(cMath_Vector3Dot(vWay, vAlong), -1.0f, 1.0f))) + 0.5f) +
++					   " degrees off its line): the grenade is live");
++			return;
++		}
++
++		// Out, on the finger: the drawn hand eases back onto the real one from where it was drawn as the pin came out,
++		// and the pin swings down to hang from the finger.
++		mfVRPinFreeFor += afTimeStep;
++		float fBack = cMath_Clamp(1.0f - mfVRPinFreeFor / gfVRPinEaseBack, 0.0f, 1.0f);
++		if(fBack > 0.0f && bLeft) VRLeftFitPublish(VRPinDrawnPalm(mtxLeft, mvVRPinOutShift * fBack));
++		else VRLeftFitEnd();
++		mvVRPinHang = cMath_Vector3Normalize(mvVRPinHang + (cVector3f(0.0f, -1.0f, 0.0f) - mvVRPinHang) * cMath_Min(1.0f, afTimeStep * gfVRPinHangRate));
++		cScript_SetGlobalVarVector3f("BunkerVR_PinHang", mvVRPinHang);
++		cScript_SetGlobalVarInt("BunkerVR_PinDraw", 2);
++	}
++
++	// BunkerVR: the left hand no longer has the grenade's ring (or never had): drawn on the real hand again, its squeeze
++	// its own.
++	void VRPinLetGo()
++	{
++		if(mlVRPinState == 1 || mlVRPinState == 2 || mbVRPinAtWas)
++		{
++			cVR_LeftAtPump(false);
++			VRLeftFitEnd();
++		}
++		mbVRPinAtWas = false;
++		mbVRPinGave = false;
++		mfVRPinPullWas = 0.0f;
++		cScript_SetGlobalVarInt("BunkerVR_PinHooked", 0);
++	}
++
++	// BunkerVR: the real left palm moved by avShift: where the hand is drawn with its finger on the ring.
++	cMatrixf VRPinDrawnPalm(const cMatrixf &in a_mtxPalm, const cVector3f &in avShift)
++	{
++		cMatrixf mtxDrawn = a_mtxPalm;
++		mtxDrawn.SetTranslation(a_mtxPalm.GetTranslation() + avShift);
++		return mtxDrawn;
++	}
++
++	// BunkerVR: the game's pin sound, at the grenade (heard where the hands are, not inside the head); the game's own
++	// way should the event not play from there.
++	void VRPinSound(const tString &in asEntity)
++	{
++		cLuxMap@ pMap = cLux_GetCurrentMap();
++		iLuxEntity@ pGrenade = pMap !is null ? pMap.GetEntityByName(asEntity) : null;
++		tString[] vFiles = { "weapons/throwables/grenade/pull_pin" };
++		if(VRPlayTrySound(pGrenade, "BunkerVR_Pin", vFiles, 1.0f)) return;
++		Sound_PlayGui("weapons/throwables/grenade/pull_pin", 1.f, eSoundEntryType_GuiWorld);
++	}
++
++	// BunkerVR: a "BunkerVR pin:" line in hpl.log (the first 40).
++	void VRPinNote(const tString &in asText)
++	{
++		if(mlVRPinNotes >= 40) return;
++		mlVRPinNotes++;
++		Log("BunkerVR pin: " + asText + "\n");
++	}
++
++	// BunkerVR: the lockdown wheel put on its shaft by hand, with no scene (officer_hub, and the item test map's station,
++	// laid out alike: the standing wheel "Lockdown_Wheel" not yet shown, the use box "LockdownWheel_Proxy" shown once
++	// the shaft is free). The wheel in the right hand, its axle's tip brought onto the shaft and its axle lined up with
++	// the standing one's (BunkerVR_WheelSeats in helper_bunkervr_items.hps): a buzz in the hand, and the game's own use of
++	// it there (Item_UseHeldOnWorld, after the game's "can it be used"; the levels' OnUse_LockdownWheel then put the
++	// standing wheel on with a clunk, the held one gone). The game's use button never does it in the headset
++	// (BunkerVR_UsedByHandOnly). Logged as "BunkerVR wheel:" (the first 20).
++	void VRUpdateWheelSeat()
++	{
++		if(Item_GetHeldType(eItemHandlerHand_Right) != "LockdownWheel") return;
++		cLuxMap@ pMap = cLux_GetCurrentMap();
++		if(pMap is null) return;
++		iLuxEntity@ pSeat = pMap.GetEntityByName("Lockdown_Wheel");
++		iLuxEntity@ pProxy = pMap.GetEntityByName("LockdownWheel_Proxy");
++		iLuxEntity@ pHeld = pMap.GetEntityByName(Item_GetHeldEntity(eItemHandlerHand_Right));
++		if(pSeat is null || pProxy is null || pHeld is null || pSeat.IsActive() || pProxy.IsActive() == false) return;
++		// (Near the shaft only: further off there's nothing to do.)
++		cMatrixf mtxSeat = VRWheelSeatMatrix(pSeat);
++		cMatrixf mtxHeld = pHeld.GetMatrix();
++		if((mtxHeld.GetTranslation() - mtxSeat.GetTranslation()).Length() > 1.0f) return;
++		cMeshEntity@ pMesh = pHeld.GetMeshEntity();
++		cBoneState@ pBone = pMesh !is null ? pMesh.GetBoneStateFromName("j_lockdown_wheel") : null;
++		if(pBone !is null) mtxHeld = pBone.GetWorldMatrix(); // (the wheel as drawn)
++		float fOff = 0.0f;
++		float fDegrees = 0.0f;
++		bool bSeats = BunkerVR_WheelSeats(mtxHeld, mtxSeat, fOff, fDegrees);
++		mfVRWheelOffLast = fOff;
++		mfVRWheelDegreesLast = fDegrees;
++		float fNow = float(cEngine_GetGameTime());
++		if(bSeats == false || (fNow - mfVRWheelUsedAt <= 0.5f && fNow >= mfVRWheelUsedAt)) return;
++		if(Item_GetCanUseOnWorld(eItemHandlerHand_Right, "LockdownWheel_Proxy") == false)
++		{
++			if(mbVRWheelRefusedSaid == false) VRWheelNote("the wheel is on its shaft, but the game says it cannot be used there now");
++			mbVRWheelRefusedSaid = true;
++			return;
++		}
++		mfVRWheelUsedAt = fNow;
++		VRBuzzHand(1, 0.07f, 0.75f);
++		VRWheelNote("the wheel is brought onto its shaft (its tip " + BunkerVR_Fixed(fOff * 100.0f, 1) + " cm from its place, its axle " +
++					int(fDegrees + 0.5f) + " degrees off): it goes on (the game's own use)");
++		Item_UseHeldOnWorld(eItemHandlerHand_Right, "LockdownWheel_Proxy");
++	}
++
++	// BunkerVR: where the standing wheel's model has its origin (the axle's tip, on the shaft) and its axes: the place
++	// the level put it (its on-load transform, as the game's own scripts place a prop's parts by), not the prop's matrix,
++	// which is its physics body's at the wheel's rim, 31 cm out along the axle; nor its model's own matrix, which is not
++	// kept up while the wheel is not shown (it reads as the world's origin).
++	cMatrixf VRWheelSeatMatrix(iLuxEntity@ apSeat)
++	{
++		return apSeat.GetOnLoadTransform();
++	}
++
++	// BunkerVR: a "BunkerVR wheel:" line in hpl.log (the first 20).
++	void VRWheelNote(const tString &in asText)
++	{
++		if(mlVRWheelNotes >= 20) return;
++		mlVRWheelNotes++;
++		Log("BunkerVR wheel: " + asText + "\n");
++	}
++
 +	// BunkerVR: the fit, the hands-on items' shared "bring it to something"
 +	// move. An item with a fit (BunkerVR_ItemFit in helper_bunkervr_items.hps:
 +	// the keys and the fuse) in the right hand: its tip brought to
@@ -6963,6 +8099,18 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		}
 +	}
 +
++	// BunkerVR: the game's in-game map's name for the map on a wall of the level apMap (Area_Zoom.hps VRUpdateLook: the four
++	// levels' own callbacks give these names to InGameMap_SetMapFound), "" for a level with none.
++	tString VRLevelWallMap(cLuxMap@ apMap)
++	{
++		tString sLevel = apMap.GetName();
++		if(sLevel == "arsenal") return "arsenal";
++		if(sLevel == "maintenance") return "nest";
++		if(sLevel == "prison") return "prison";
++		if(sLevel == "soldier_quarters") return "soldier_quarters";
++		return "";
++	}
++
 +	// BunkerVR: what kind of thing a hand touches, for its hint
 +	// (glBunkerVR_HintThing..., helper_bunkervr_hints.hps).
 +	int VRHintThing(cLuxMap@ apMap, iLuxEntity@ apEntity)
@@ -6972,7 +8120,13 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		if(apMap.GetEntityByName(sName, eLuxEntityType_Prop, "cScrPropReadableDogTag") !is null) return glBunkerVR_HintThingDogTag;
 +		if(apMap.GetEntityByName(sName, eLuxEntityType_Prop, "cScrPropCombinationLock") !is null) return glBunkerVR_HintThingLock;
 +		if(apMap.GetEntityByName(sName, eLuxEntityType_Prop, "cScrPropAuxiliaryInventory") !is null) return glBunkerVR_HintThingBox;
-+		if(apMap.GetEntityByName(sName, eLuxEntityType_Area, "cScrAreaZoom") !is null) return glBunkerVR_HintThingMap;
++		if(apMap.GetEntityByName(sName, eLuxEntityType_Area, "cScrAreaZoom") !is null)
++		{
++			// (A level's wall map still to be found; one found already: nothing more there; the safe room's map table: used.)
++			tString sWallMap = VRLevelWallMap(apMap);
++			if(sWallMap == "") return glBunkerVR_HintThingMapTable;
++			return InGameMap_GetMapFound(sWallMap) ? glBunkerVR_HintThingOther : glBunkerVR_HintThingMap;
++		}
 +		if(apMap.GetEntityByName(sName, eLuxEntityType_Area, "cScrAreaLadder") !is null) return glBunkerVR_HintThingLadder;
 +		return glBunkerVR_HintThingOther;
 +	}
@@ -8219,6 +9373,18 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		bool bAsked = cScript_GetGlobalVarInt("BunkerVR_MaskAsked") == 1;
 +		if(bAsked) cScript_SetGlobalVarInt("BunkerVR_MaskAsked", 0);
 +		bool bOn = Player_GetGasMaskEquipped();
++		// Nothing to do with the mask: none in a hand, none on the face, none asked for from the inventory. Only the
++		// squeezes are kept up (so that the next one is seen as begun), and the face is not worked out (the hints want it
++		// only with the mask on: VRUpdateHints). This is most of the time, and the rest asks the player script, the real
++		// head and both palms each update.
++		if(mlVRMaskHand < 0 && bOn == false && bAsked == false)
++		{
++			for(int h = 0; h < 2; ++h) mvVRMaskSqueezeWas[h] = cVR_HandSqueeze(h) > (mvVRMaskSqueezeWas[h] ? gfVRFitGripLetGo : gfVRFitGripPress);
++			mbVRHintFaceKnown = false;
++			mlVRMaskOnHand = -1;
++			cScript_SetGlobalVarInt("BunkerVR_MaskHand", 0);
++			return;
++		}
 +		cScript_RunGlobalFunc("LuxPlayer", "", "_Global_VRGasMaskEquipping");
 +		bool bGameBusy = cScript_GetGlobalReturnBool();
 +		cMatrixf mtxHead = cMatrixf_Identity;
@@ -8347,6 +9513,34 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		mvVRMaskSqueezeWas[1] = vSqueeze[1];
 +	}
 +	
++	// BunkerVR, for testing: the gas mask's state (VRUpdateMask) on one line: which hand holds it (-1 none, 0 left, 1
++	// right), on the face, which hand holds it on the face, how many are carried; and, as VRUpdateMask measures them,
++	// how far the right hand would hold it from the face (its seat, cm) and how its front faces the way the head looks,
++	// how far the left palm is from the face (cm), and what each hand holds (left, right).
++	void VRStandInMaskReport()
++	{
++		cCamera@ pCam = cLux_GetPlayer().GetCamera();
++		cMatrixf mtxHead = cMatrixf_Identity;
++		bool bHead = pCam !is null && VRReadRealHead(pCam, mtxHead);
++		cVector3f vFace = BunkerVR_FacePoint(mtxHead.GetTranslation(), cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxHead, cVector3f(0.0f, 0.0f, -1.0f))),
++											 cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxHead, cVector3f(0.0f, 1.0f, 0.0f))));
++		cVector3f vLooks = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxHead, cVector3f(0.0f, 0.0f, -1.0f)));
++		cMatrixf mtxRight = cMatrixf_Identity;
++		cMatrixf mtxLeft = cMatrixf_Identity;
++		float fArmScale = 1.0f;
++		bool bRight = BunkerVR_ReadFollowedPalm(1, mtxRight, fArmScale);
++		bool bLeft = BunkerVR_ReadFollowedPalm(0, mtxLeft, fArmScale);
++		cMatrixf mtxMask = cMath_MatrixMul(mtxRight, BunkerVR_MaskInPalm(1));
++		float fSeat = (cMath_MatrixMul(mtxMask, gvBunkerVR_MaskSeat) - vFace).Length();
++		float fFacing = cMath_Vector3Dot(cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxMask, cVector3f(0.0f, 0.0f, 1.0f))), vLooks);
++		float fLeft = (mtxLeft.GetTranslation() - vFace).Length();
++		cVR_Say("mask report: in hand " + mlVRMaskHand + "; on " + (Player_GetGasMaskEquipped() ? 1 : 0) + "; held on the face by " + mlVRMaskOnHand +
++				"; carried " + ItemType_GetCountInInventory("GasMask") + "; head " + (bHead ? 1 : 0) + "; right seat to face " +
++				(bRight ? BunkerVR_Fixed(fSeat * 100.0f, 1) : "-1") + " cm, facing " + BunkerVR_Fixed(fFacing, 2) + "; left palm to face " +
++				(bLeft ? BunkerVR_Fixed(fLeft * 100.0f, 1) : "-1") + " cm; the hands hold '" + Item_GetHeldType(eItemHandlerHand_Left) + "' '" +
++				Item_GetHeldType(eItemHandlerHand_Right) + "'");
++	}
++
 +	// BunkerVR: the mask into a hand (see VRUpdateMask): the game's own model
 +	// of it, placed in the palm. Into the right hand from the inventory, what
 +	// that hand held is put away until the mask is on or back in the pockets.
@@ -8929,6 +10123,8 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		// (Darkened: by the head in a wall, or by a knockdown's, a kill's or a death's blinks and darkness.)
 +		cVR_Say("report head: " + vHead.x + " " + vHead.y + " " + vHead.z + "; the view darkened " + int(cMath_Max(mfVRHeadFade, mfVRKillDark) * 100.0f + 0.5f) +
 +			"%; the neck " + int(mfVRFollowFar * 100.0f + 0.5f) + " cm from the body");
++		// (How far the body leans after a hand out of its arm's reach, sideways and forwards, in meters: UpdateOrientation.)
++		cVR_Say("report lean: " + mvVRReachLean.x + " " + mvVRReachLean.z);
 +		// (Real-body stealth: how low the player really is, and the Beast's sight range against them now.)
 +		cVR_Say("report stealth: low " + BunkerVR_Fixed(mfVRStealthLow, 2) + "; crouched " + (Player_GetCrouching() ? "yes" : "no") +
 +			(Player_GetCrawling() ? ", crawling" : "") +
@@ -8963,6 +10159,74 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			cScript_SetGlobalVarFloat("BunkerVR_ViewJumpTime", float(cEngine_GetGameTime()));
 +			pCharBody.SetYaw(pCharBody.GetYaw() + cMath_ToRad(fTurn) * mfVRYawSense);
 +		}
++	}
++
++	// BunkerVR, for testing: a door's bolt, for an automated test run (run\survey.txt's first line names it: a moving
++	// button whose variable names its door, as the levels' Lock_ ones). An open door is shut and said so (a bolt works
++	// only on a shut one: ask again once it has swung to); a shut one, in the mod's log: where the bolt's own body is,
++	// which way the door's face looks at it (the door's drawn box's thin side, turned towards the bolt: for a door
++	// square to the level's axes, as the safe room's are), how far the bolt stands out of that face, the floor 60 cm
++	// out on each side, and whether the door is bolted.
++	void VRStandInLockReport()
++	{
++		cLuxMap@ pMap = cLux_GetCurrentMap();
++		if(pMap is null) return;
++		tString sLock = cVR_SurveyName(0);
++		iLuxEntity@ pLock = pMap.GetEntityByName(sLock, eLuxEntityType_LastEnum, "");
++		iPhysicsBody@ pBolt = pLock !is null ? pLock.GetMainBody() : null;
++		if(pBolt is null)
++		{
++			cVR_Say("lock test: " + sLock + " not here");
++			return;
++		}
++		tString sDoor = Entity_GetVarString(sLock, "");
++		iLuxEntity@ pDoor = sDoor != "" ? pMap.GetEntityByName(sDoor, eLuxEntityType_LastEnum, "") : null;
++		if(pDoor is null)
++		{
++			cVR_Say("lock test: " + sLock + " names no door here (\"" + sDoor + "\")");
++			return;
++		}
++		if(SwingDoor_GetClosed(sDoor) == false)
++		{
++			SwingDoor_SetClosed(sDoor, true, false);
++			cVR_Say("lock test: " + sLock + ": its door " + sDoor + " was open: shut, ask again");
++			return;
++		}
++		cVector3f vAt = pBolt.GetWorldMatrix().GetTranslation();
++		cMeshEntity@ pDoorMesh = pDoor.GetMeshEntity();
++		cBoundingVolume@ pBox = pDoorMesh !is null ? pDoorMesh.GetBoundingVolume() : null;
++		if(pBox is null)
++		{
++			cVR_Say("lock test: " + sLock + ": its door " + sDoor + " has no drawn box");
++			return;
++		}
++		cVector3f vSize = pBox.GetMax() - pBox.GetMin();
++		float fThin = cMath_Min(vSize.x, vSize.z);
++		if(fThin > 0.5f * cMath_Max(vSize.x, vSize.z))
++		{
++			cVR_Say("lock test: " + sLock + ": its door " + sDoor + " is not square to the level's axes (" + vSize.x + " by " + vSize.z + ")");
++			return;
++		}
++		cVector3f vOut = vSize.x < vSize.z ? cVector3f(1.0f, 0.0f, 0.0f) : cVector3f(0.0f, 0.0f, 1.0f);
++		float fFromMid = cMath_Vector3Dot(vAt - pBox.GetWorldCenter(), vOut);
++		if(fFromMid < 0.0f)
++		{
++			vOut = vOut * -1.0f;
++			fFromMid = -fFromMid;
++		}
++		float fNearest = fFromMid - fThin * 0.5f; // (how far the bolt stands out of the face)
++		// (The floor on each side, straight down from just above the bolt's height.)
++		float[] vFloor = { -1000.0f, -1000.0f };
++		for(int lSide = 0; lSide < 2; ++lSide)
++		{
++			cVector3f vFrom = vAt + vOut * (lSide == 0 ? 0.6f : -0.6f) + cVector3f(0.0f, 0.3f, 0.0f);
++			float fHit = 0.0f;
++			cVector3f vNormal = cVector3f(0.0f);
++			if(cLux_GetClosestBody(vFrom, cVector3f(0.0f, -1.0f, 0.0f), 4.0f, fHit, vNormal) !is null) vFloor[lSide] = vFrom.y - fHit;
++		}
++		cVR_Say("lock test: " + sLock + " at " + vAt.x + " " + vAt.y + " " + vAt.z + "; its door " + sDoor + " shut " + (SwingDoor_GetClosed(sDoor) ? 1 : 0) +
++				", bolted " + (SwingDoor_GetBlocked(sDoor) ? 1 : 0) + "; its face out towards the bolt " + vOut.x + " " + vOut.z + ", " +
++				int(fNearest * 1000.0f + 0.5f) + " mm from it; the floor on the bolt's side " + vFloor[0] + ", on the far side " + vFloor[1]);
 +	}
 +
 +	//------------------------------------------------------------
@@ -9666,6 +10930,10 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			float fMiss = cScript_GetGlobalVarFloat("BunkerVR_LadderLeanMiss");
 +			bLadder = fLeanAge > -0.001f && fLeanAge < 0.25f && fMiss > (mbVRTorsoHidden ? gfVRLadderLeanShow : gfVRLadderLeanHide);
 +		}
++		// (At a ledge climbed by hand the body hangs where the game holds it, not
++		// bent after the head: only the arms and hands are drawn, all the while.)
++		bool bLedge = mbVRSeen && VROnLedge();
++		if(bLedge) bLadder = true;
 +		if(mlVRRoughKind == 0 && bKnock == false && bLadder == false && mbVRTorsoHidden == false && mbVRArmsHidden == false) return;
 +		iLuxEntity@ pEnt = cLux_ID_Entity(m_idBody);
 +		cMeshEntity@ pMesh = pEnt !is null ? pEnt.GetMeshEntity() : null;
@@ -9700,7 +10968,8 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			mlVRTorsoNotes++;
 +			tString sVRMiss = "";
 +			if(VROnLadder()) sVRMiss = " (the shoulders " + int(cScript_GetGlobalVarFloat("BunkerVR_LadderLeanMiss") * 100.0f + 0.5f) + " cm from under the real neck)";
-+			Log("BunkerVR: " + (bLadder ? "on a ladder" : "lying down") + ", the torso is " + (bHide ? "hidden" : "drawn again") + sVRMiss + "\n");
++			if(bHide) msVRTorsoWhy = bLedge ? "on a ledge" : (bLadder ? "on a ladder" : "lying down");
++			Log("BunkerVR: " + (bHide ? msVRTorsoWhy + ", the torso is hidden" : "the torso is drawn again (it was hidden " + msVRTorsoWhy + ")") + sVRMiss + "\n");
 +		}
 +	}
 +
@@ -11465,9 +12734,26 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	// to the body, as re-centering does.
 +	// BunkerVR: is there ground under the game's body's feet at avFeet, within afStep below them (and 10 cm above,
 +	// for a slope)? For following the real head (VRFollowHead): never onto nothing.
++	// BunkerVR: a place as a line of the log, in whole cm: (x y z).
++	tString VRCmLine(const cVector3f &in avAt)
++	{
++		return "(" + int(cMath_Floor(avAt.x * 100.0f + 0.5f)) + " " + int(cMath_Floor(avAt.y * 100.0f + 0.5f)) + " " + int(cMath_Floor(avAt.z * 100.0f + 0.5f)) + ")";
++	}
++
 +	bool VRGroundUnder(const cVector3f &in avFeet, float afStep)
 +	{
-+		return VRGroundDrop(avFeet, afStep) > -0.5f;
++		if(VRGroundDrop(avFeet, afStep) > -0.5f) return true;
++		// (A metal grating's holes, a crack between floor pieces: the one ray down falls through them, and a body that
++		// stood on the grating would not follow the head across it: the view ran ahead and was brought back, again and again,
++		// by the store room in Hub. So ground just round the place counts too, gfVRGroundGapMost away each way: a gap that
++		// narrow is stood across; an edge's drop is not, the place more than that over it.)
++		for(int lWay = 0; lWay < 8; ++lWay)
++		{
++			float fAngle = float(lWay) * 0.785398f;
++			cVector3f vNear = avFeet + cVector3f(cMath_Cos(fAngle), 0.0f, cMath_Sin(fAngle)) * gfVRGroundGapMost;
++			if(VRGroundDrop(vNear, afStep) > -0.5f) return true;
++		}
++		return false;
 +	}
 +
 +	// BunkerVR: how far below avFeet the ground is (as VRGroundUnder looks for it: from 10 cm above the feet to afStep
@@ -11564,8 +12850,9 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		mbVRLegsOk = bHead && VRLegsStateOk(lState) && Player_GetCrawling() == false;
 +		// (On a ladder: nothing here; the view is put over the body and darkened near the rungs
 +		// once the camera is placed, VRLadderHead. Here the camera is still where the
-+		// game puts it each update on a ladder, over its body, not where the view is.)
-+		if(lState == ePlayerState_Ladder)
++		// game puts it each update on a ladder, over its body, not where the view is.
++		// The same on a ledge climbed by hand: darkened near its face, VRLedgeHead.)
++		if(lState == ePlayerState_Ladder || VROnLedge())
 +		{
 +			mfVRHeadBlackTime = 0.0f;
 +			return;
@@ -11708,10 +12995,12 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +			if(bFits && bSwimming == false && VRGroundUnder(vFeet + cVector3f(vTo.x - vFeet.x, fRaise, vTo.z - vFeet.z), fStepUp) == false)
 +			{
 +				bFits = false;
-+				if(mlVRFollowNotes < 6)
++				mlVRNoGroundCount++;
++				mvVRNoGroundAt = vFeet + cVector3f(vTo.x - vFeet.x, fRaise, vTo.z - vFeet.z);
++				if(mlVRNoGroundNotes < 20)
 +				{
-+					mlVRFollowNotes++;
-+					Log("BunkerVR: the game's body does not follow the head there: no ground within a step below\n");
++					mlVRNoGroundNotes++;
++					Log("BunkerVR: the game's body does not follow the head there: no ground within a step below (the feet at " + VRCmLine(vFeet) + ", looked at " + VRCmLine(mvVRNoGroundAt) + ")\n");
 +				}
 +			}
 +			if(bFits)
@@ -12232,6 +13521,226 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +		return pPlayer !is null && pPlayer.GetCurrentStateId() == ePlayerState_Ladder;
 +	}
 +
++	// BunkerVR: is the player climbing a ledge by hand (PlayerState_ClimbLedge.hps
++	// VRUpdate; "BunkerVR_LedgeClimbOn" set from its first update to its end)?
++	bool VROnLedge()
++	{
++		cLuxPlayer@ pPlayer = cLux_GetPlayer();
++		return pPlayer !is null && pPlayer.GetCurrentStateId() == ePlayerState_ClimbLedge && cScript_GetGlobalVarBool("BunkerVR_LedgeClimbOn");
++	}
++
++	// BunkerVR: may a ledge be taken in this state of the player (VRUpdateLedges)? In
++	// play, and while using what is in the hands (the gun held ready, the lamp, a tool,
++	// ...), as the Arena's own climb begins from any of them: the climb puts the items
++	// away and takes them out again on the top. Not while healing (the heal would be
++	// cut short), nor holding a door, a lever or a thing with the game's grab, nor
++	// reading or at a number lock.
++	bool VRLedgeStateOk(int alState)
++	{
++		if(alState == ePlayerState_Normal) return true;
++		if(alState == ePlayerState_Custom_UsingHealthItem) return false;
++		if(alState >= ePlayerState_Custom_UsingGun_Aim && alState <= ePlayerState_Custom_UsingMeat) return true;
++		if(alState == ePlayerState_Custom_UsingWrench) return true;
++		if(alState >= ePlayerState_Custom_UsingDynamite && alState <= ePlayerState_Custom_UsingRabbitDoll) return true;
++		return alState == glVRStateUsingPillboxKey || alState == glVRStateUsingFuse;
++	}
++
++	// BunkerVR: the ledges the map lists (helper_bunkervr_ledge.hps). An empty hand
++	// squeezed at an edge, or a jump falling short below one, starts the climb by hand
++	// (BunkerVR_LedgeEnter). Only in play (VRLedgeStateOk), not crawling, not in a camera
++	// animation. A hand holding anything (an item, a thing, the game's grab) takes no
++	// hold. Only from below the top and in front of the face: a hand at the edge of a
++	// ledge the player stands on takes nothing. A fresh squeeze takes hold; in the air
++	// one squeezed already does too (a hand held ready to catch the edge). A jump is
++	// caught only where the player would hang over a drop: with a floor near below,
++	// the hands take the edge from there. The "ledge" hint is on an empty hand near an
++	// edge. Each grip's squeeze is kept at every update, so one made elsewhere is not
++	// taken as fresh at a ledge.
++	void VRUpdateLedges(float afTimeStep)
++	{
++		if(VROnLedge() == false) mbVRLedgeNeckKnown = false; // (VRLedgeHead starts again from the next climb)
++		cLuxPlayer@ pPlayer = cLux_GetPlayer();
++		iCharacterBody@ pCharBody = pPlayer !is null ? pPlayer.GetCharacterBody() : null;
++		cCamera@ pCam = pPlayer !is null ? pPlayer.GetCamera() : null;
++		array<bool> vSqueezed = {false, false};
++		array<bool> vFresh = {false, false};
++		for(int h = 0; h < 2; ++h)
++		{
++			vSqueezed[h] = cVR_Active() && cVR_HandSqueeze(h) > (mvVRLedgeSqueezed[h] ? gfBunkerVR_LedgeGripLetGo : gfBunkerVR_LedgeGripPress);
++			vFresh[h] = vSqueezed[h] && mvVRLedgeSqueezed[h] == false;
++			mvVRLedgeSqueezed[h] = vSqueezed[h];
++		}
++		// (Each open hand within reach of an edge: set again below, only while it is.)
++		array<bool> vWasInReach = {mvVRLedgeInReach[0], mvVRLedgeInReach[1]};
++		mvVRLedgeInReach[0] = false;
++		mvVRLedgeInReach[1] = false;
++		if(pCharBody is null || pCam is null || afTimeStep <= 0.0f || cVR_Active() == false) return;
++		if(VRLedgeStateOk(pPlayer.GetCurrentStateId()) == false || Player_GetCrawling() || mbCameraAnimation_Active) return;
++
++		// The ledges listed.
++		array<cVector3f> vA;
++		array<cVector3f> vB;
++		array<cVector3f> vOut;
++		for(int i = 0; i < glBunkerVR_LedgeSlots; ++i)
++		{
++			cVector3f vEdgeA, vEdgeB, vEdgeOut;
++			if(BunkerVR_LedgeGet(i, vEdgeA, vEdgeB, vEdgeOut) == false) continue;
++			vA.push_back(vEdgeA);
++			vB.push_back(vEdgeB);
++			vOut.push_back(vEdgeOut);
++		}
++		if(vA.length() == 0) return;
++		cMatrixf mtxHead;
++		bool bHead = VRReadRealHead(pCam, mtxHead);
++		cVector3f vView = bHead ? mtxHead.GetTranslation() : pCam.GetPosition();
++		bool bAir = pCharBody.IsOnGround() == false;
++
++		// The hands.
++		for(int h = 0; h < 2; ++h)
++		{
++			bool bWasInReach = vWasInReach[h];
++			if(VRHandEmptyForPull(h) == false) continue;
++			cMatrixf mtxPalm;
++			float fArmScale;
++			if(BunkerVR_ReadFollowedPalm(h, mtxPalm, fArmScale) == false) continue;
++			// (The hand as drawn, and the real one: the drawn hand, held back off the face, can stop short of the edge.
++			// Whichever is nearer counts.)
++			cVector3f vDrawn = mtxPalm.GetTranslation();
++			cVector3f vBack = cScript_GetGlobalVarVector3f(h == 0 ? "BunkerVR_HandBack0" : "BunkerVR_HandBack1");
++			cVector3f vReal = vBack.Length() < 0.6f ? vDrawn - vBack : vDrawn;
++			cVector3f vHand = vDrawn;
++			int lBest = -1;
++			float fBest = gfVRLedgeHintNear;
++			for(int i = 0; i < int(vA.length()); ++i)
++			{
++				for(int lWhich = 0; lWhich < 2; ++lWhich)
++				{
++					cVector3f vFrom = lWhich == 0 ? vDrawn : vReal;
++					cVector3f vEdge = BunkerVR_LedgeNearest(vA[i], vB[i], vFrom, 0.0f);
++					if(vView.y > vEdge.y + gfBunkerVR_LedgeOverHead || cMath_Vector3Dot(vView - vEdge, vOut[i]) < 0.0f) continue;
++					float fOff = (vFrom - vEdge).Length();
++					if(fOff >= fBest) continue;
++					fBest = fOff;
++					lBest = i;
++					vHand = vFrom;
++				}
++			}
++			if(lBest < 0) continue;
++			cVector3f vNear = BunkerVR_LedgeNearest(vA[lBest], vB[lBest], vHand, 0.0f);
++			BunkerVR_HintOffer(h, "ledge", vNear);
++			// (A light tick as an open hand comes within reach.)
++			mvVRLedgeInReach[h] = fBest <= gfBunkerVR_LedgeReach;
++			if(mvVRLedgeInReach[h] && bWasInReach == false && vSqueezed[h] == false) VRBuzzHand(h, 0.015f, 0.35f);
++			if(fBest > gfBunkerVR_LedgeReach || (vFresh[h] == false && (bAir == false || vSqueezed[h] == false))) continue;
++			BunkerVR_LedgeEnter(vA[lBest], vB[lBest], vOut[lBest], h, BunkerVR_LedgeNearest(vA[lBest], vB[lBest], vHand, gfBunkerVR_LedgeEndMargin));
++			return;
++		}
++
++		// A jump falling short below a ledge.
++		if(bAir == false)
++		{
++			mbVRLedgeNotCaughtNoted = false;
++			return;
++		}
++		cVector3f vFacing = bHead ? BunkerVR_HeadFacing(mtxHead) : cVector3f(0.0f);
++		if(vFacing.Length() < 0.5f)
++		{
++			vFacing = pCam.GetForward();
++			vFacing.y = 0.0f;
++			if(vFacing.Length() < 0.01f) return;
++			vFacing.Normalize();
++		}
++		cVector3f vFeet = pCharBody.GetFeetPosition();
++		tString sMiss = ""; // (why the nearest ledge within 3 m does not catch, for the note below)
++		float fMissNear = 3.0f;
++		for(int i = 0; i < int(vA.length()); ++i)
++		{
++			cVector3f vEdge = BunkerVR_LedgeNearest(vA[i], vB[i], vView, 0.0f);
++			cVector3f vPoint = vEdge - vOut[i] * gfVRLedgeCatchIn + cVector3f(0.0f, gfVRLedgeCatchUp, 0.0f);
++			cVector3f vTo = vPoint - vView;
++			cVector3f vToLevel = cVector3f(vTo.x, 0.0f, vTo.z);
++			float fFacing = vToLevel.Length() < 0.01f ? 0.0f : cMath_Vector3Dot(vFacing, cMath_Vector3Normalize(vToLevel));
++			if(vTo.Length() < fMissNear && vPoint.y - vFeet.y > 0.3f) // (not just landed on its top)
++			{
++				fMissNear = vTo.Length();
++				sMiss = "the eyes " + int(vTo.Length() * 100.0f + 0.5f) + " cm from its point (caught within " + int(gfVRLedgeCatchNear * 100.0f + 0.5f) +
++						"), the feet " + int((vPoint.y - vFeet.y) * 100.0f + 0.5f) + " cm below it (caught below " + int(gfVRLedgeCatchBelow * 100.0f + 0.5f) +
++						"), facing it " + int(cMath_ToDeg(cMath_ACos(cMath_Clamp(fFacing, -1.0f, 1.0f))) + 0.5f) + " degrees off (caught within 90)";
++			}
++			if(vTo.Length() >= gfVRLedgeCatchNear || vFeet.y >= vPoint.y - gfVRLedgeCatchBelow) continue;
++			if(vToLevel.Length() < 0.01f || fFacing <= 0.0f) continue;
++			// (Where the climb would hang the player: the eyes gfBunkerVR_LedgeHangBelow below the edge.)
++			// (Solid floor only: a broken bridge hanging below the edge is not one, BunkerVR_LedgeSolidFloorBelow.)
++			cVector3f vHangFeet = vFeet + cVector3f(0.0f, vEdge.y - gfBunkerVR_LedgeHangBelow - vView.y, 0.0f);
++			float fHangFloorY = 0.0f;
++			if(BunkerVR_LedgeSolidFloorBelow(vHangFeet, gfBunkerVR_LedgeDropTo, fHangFloorY))
++			{
++				// (Noted once each time in the air.)
++				if(mbVRLedgeNotCaughtNoted == false && mlVRLedgeNotes < 20)
++				{
++					mlVRLedgeNotes++;
++					Log("BunkerVR ledge: in the air below a ledge, not caught: a floor is near below where the player would hang\n");
++				}
++				mbVRLedgeNotCaughtNoted = true;
++				continue;
++			}
++			BunkerVR_LedgeEnter(vA[i], vB[i], vOut[i], -1, vEdge);
++			return;
++		}
++		// In the air near a ledge, not caught: why, five times a second at most (the first 40 times).
++		float fNow = float(cEngine_GetGameTime());
++		if(sMiss != "" && mlVRLedgeMissNotes < 40 && (fNow - mfVRLedgeMissNoted > 0.2f || fNow < mfVRLedgeMissNoted))
++		{
++			mlVRLedgeMissNotes++;
++			mfVRLedgeMissNoted = fNow;
++			Log("BunkerVR ledge: in the air near a ledge, not caught: " + sMiss + "\n");
++		}
++	}
++
++	// BunkerVR: the real head at a ledge climbed by hand. The body hangs where the
++	// climb holds it (its state is not one the body follows the head in), and the real
++	// head moves the view on its own. The view darkens as the eyes come into the ledge's
++	// face below its top (from gfVRLadderEyesClear to black at gfVRLadderEyesBlack, as a
++	// ladder's rungs; above the top they look over it), and as the neck goes further
++	// from over the body than it was as the climb began (gfVRLadderHeadFree to
++	// gfVRLadderHeadBlack), so that nobody looks through the wall or leans out of their
++	// body. Called once the camera is placed for the update, as VRLadderHead.
++	void VRLedgeHead(cCamera@ apCam, iCharacterBody@ apCharBody, float afTimeStep)
++	{
++		mfVRHeadBlackTime = 0.0f;
++		cMatrixf mtxHead;
++		if(apCam is null || apCharBody is null || VRReadRealHead(apCam, mtxHead) == false)
++		{
++			mfVRHeadFade = cMath_Max(mfVRHeadFade - afTimeStep * gfVRHeadFadeOutSpeed, 0.0f);
++			return;
++		}
++		cVector3f vHead = mtxHead.GetTranslation();
++		cVector3f vNeck = vHead - cMath_MatrixMul3x3(mtxHead, cVector3f(0.0f, gfVRNeckToEyesUp, -gfVRNeckToEyesForward));
++		cVector3f vOut = cScript_GetGlobalVarVector3f("BunkerVR_LedgeClimbOut");
++		cVector3f vEdge = BunkerVR_LedgeNearest(cScript_GetGlobalVarVector3f("BunkerVR_LedgeClimbA"), cScript_GetGlobalVarVector3f("BunkerVR_LedgeClimbB"), vHead, 0.0f);
++		float fEyes = vHead.y < vEdge.y + 0.05f ? cMath_Vector3Dot(vHead - vEdge, vOut) : 1.0f;
++		float fNearDark = cMath_Clamp((gfVRLadderEyesClear - fEyes) / (gfVRLadderEyesClear - gfVRLadderEyesBlack), 0.0f, 1.0f);
++		cVector3f vOff = vNeck - apCharBody.GetFeetPosition();
++		vOff.y = 0.0f;
++		if(mbVRLedgeNeckKnown == false)
++		{
++			mvVRLedgeNeck = vOff;
++			mbVRLedgeNeckKnown = true;
++		}
++		float fFar = (vOff - mvVRLedgeNeck).Length();
++		float fFarDark = cMath_Clamp((fFar - gfVRLadderHeadFree) / (gfVRLadderHeadBlack - gfVRLadderHeadFree), 0.0f, 1.0f);
++		float fFade = cMath_Max(fNearDark, fFarDark);
++		// (Darker at once; clearing as a head out of a wall does.)
++		if(fFade >= mfVRHeadFade)	mfVRHeadFade = fFade;
++		else						mfVRHeadFade = cMath_Max(mfVRHeadFade - afTimeStep * gfVRHeadFadeOutSpeed, fFade);
++		if(fFade > 0.5f && mbVRLedgeDarkNoted == false && mlVRLedgeNotes < 20)
++		{
++			mlVRLedgeNotes++;
++			Log("BunkerVR ledge: the view darkens: the eyes " + int(fEyes * 100.0f + 0.5f) + " cm out from the face, the neck " + int(fFar * 100.0f + 0.5f) + " cm from where it began\n");
++		}
++		mbVRLedgeDarkNoted = fFade > 0.5f;
++	}
++
 +	// BunkerVR: may the game's body follow the head in this state of the
 +	// player? Yes in the game's own play and while holding or using things.
 +	// Not where the game moves or holds the body itself: ladders, ledges,
@@ -12278,31 +13787,16 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	}
 +
 +	// BunkerVR: how far along a line something stands that the view must not
-+	// pass: a wall, floor or ceiling (no mass), a door or hatch (on a joint),
-+	// or anything of 20 kg or more. Light loose things (a can, a box, what the
-+	// hands hold) and bodies (the player's own, the Beast's) are looked past.
-+	// -1: nothing within afLength. mbVRWallIsDoor: was what it met a door (a
-+	// body that moves, on a joint)?
++	// pass (helper_bunkervr_reach.hps BunkerVR_StopsReach: a wall, floor or
++	// ceiling, a door or hatch, anything of 20 kg or more; light loose things
++	// and bodies are looked past). -1: nothing within afLength. mbVRWallIsDoor:
++	// was what it met a door (a body that moves, on a joint)?
 +	float VRWallAlong(const cVector3f &in avStart, const cVector3f &in avDir, float afLength)
 +	{
-+		mbVRWallIsDoor = false;
-+		float fGone = 0.0f;
-+		for(int i = 0; i < 4; ++i)
-+		{
-+			float fLeft = afLength - fGone;
-+			if(fLeft <= 0.0f) return -1.0f;
-+			float fHit = 0.0f;
-+			cVector3f vNormal = cVector3f(0.0f);
-+			iPhysicsBody@ pHit = cLux_GetClosestBody(avStart + avDir * fGone, avDir, fLeft, fHit, vNormal);
-+			if(pHit is null) return -1.0f;
-+			if(pHit.IsCharacter() == false && (pHit.GetMass() <= 0.0f || pHit.GetJointNum() > 0 || pHit.GetMass() >= 20.0f))
-+			{
-+				mbVRWallIsDoor = pHit.GetMass() > 0.0f && pHit.GetJointNum() > 0;
-+				return fGone + fHit;
-+			}
-+			fGone += fHit + 0.01f;
-+		}
-+		return -1.0f;
++		iPhysicsBody@ pStop;
++		float fAt = BunkerVR_StopAlong(avStart, avDir, afLength, null, pStop);
++		mbVRWallIsDoor = pStop !is null && pStop.GetMass() > 0.0f && pStop.GetJointNum() > 0;
++		return fAt;
 +	}
 +
 +	// BunkerVR: how far the view is clear in front of the real head, for the
@@ -12996,6 +14490,16 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	[nosave] float mfVRStairLeft = 0.0f;	// BunkerVR: ...the lift left when the ease was switched off, being eased away...
 +	[nosave] int mlVRStairJumps = -1;		// BunkerVR: ...and the player's jumps counted so far ("BunkerVR_Jumps"; -1 not read yet)
 +	[nosave] bool mbVRStairOn = false;		// BunkerVR: ...and whether the view is placed by it (VRStairLift; cleared in a new map)
++	[nosave] array<bool> mvVRLedgeSqueezed = {false, false};	// BunkerVR: each grip squeezed at the last update (VRUpdateLedges)...
++	[nosave] array<bool> mvVRLedgeInReach = {false, false};	// ...and each open hand within reach of an edge (ticked as it came)
++	[nosave] bool mbVRLedgeNeckKnown = false;		// BunkerVR: at a ledge, the neck's place over the body as the climb began (VRLedgeHead)...
++	[nosave] cVector3f mvVRLedgeNeck = cVector3f(0.0f);
++	[nosave] bool mbVRLedgeDarkNoted = false;		// ...and the view darkened there, noted
++	[nosave] int mlVRLedgeMissNotes = 0;			// BunkerVR: "in the air near a ledge, not caught" lines (the first 40)...
++	[nosave] float mfVRLedgeMissNoted = -10.0f;	// ...and when the last was
++	[nosave] bool mbVRLedgeNotCaughtNoted = false;	// BunkerVR: in the air below a ledge, not caught: noted this time in the air
++	[nosave] tString msVRTorsoWhy = "";				// BunkerVR: why the torso was last hidden, for the note as it is drawn again (VRHideTorsoWhenLying)
++	[nosave] int mlVRLedgeNotes = 0;				// BunkerVR: "BunkerVR ledge:" lines from here (the first 20)
 +	[nosave] int mlVRLadderNotes = 0;				// BunkerVR: "BunkerVR ladder:" lines from here (VRLadderHead; the first 30)...
 +	[nosave] bool mbVRLadderFarNoted = false;		// ...and is the head noted as far from the body (half dark or more)?
 +	[nosave] int mlVRLadderCentreSteps = 0;			// BunkerVR: updates spent putting the view over the body on a ladder...
@@ -13192,6 +14696,14 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	[nosave] float mfVRLighterLookWait = 0.0f;	// ...and seconds until the flames are next looked at against what burns (VRUpdateFlames)
 +	[nosave] bool mbVRLeftLighterLit = false;	// BunkerVR: is the game's lighter in the left hand lit by the left trigger (commands 16, 17)
 +	[nosave] array<float> mvVRLighterOpening = { -1.0f, -1.0f }; // BunkerVR: for each hand (0 left, 1 right), how long since its lighter's trigger was pressed while the lid opens (s), or -1 (VRLighterTrigger)
++	[nosave] int mlVRNoGroundCount = 0;			// BunkerVR: the steps the head's follow refused for no ground (VRFollowHead)...
++	[nosave] cVector3f mvVRNoGroundAt = cVector3f(0.0f);	// ...the last where...
++	[nosave] int mlVRNoGroundNotes = 0;			// ...and the notes of them so far
++	[nosave] array<float> mvVRLighterClosing = { -1.0f, -1.0f }; // BunkerVR: ...and since it was let go of while the thumb shuts the lid (s), or -1
++	[nosave] tString msVRLighterHand = "";			// BunkerVR: the right thumb's move on the lighter now (VRLighterHandMove), or ""...
++	[nosave] float mfVRLighterHandFor = 0.0f;		// ...how long it has played (s)...
++	[nosave] float mfVRLighterHandSpan = 0.0f;		// ...how long it plays (s)...
++	[nosave] bool mbVRLighterHandOut = false;		// ...and whether it is fading out
 +	[nosave] array<tID> mvVRLighterID = { tID_Invalid, tID_Invalid }; // BunkerVR: the lighter each hand's state is for (VRUpdateLighters)
 +	[nosave] bool mbVRLeftLighterPose = false; // BunkerVR: is the left hand held round the game's lighter for the torch's first lighting (VRUpdateLeftLighterPose)
 +	[nosave] int mlVRLighterNotes = 0; // BunkerVR: lines about the lighters in the log so far (at most 20)
@@ -13226,8 +14738,13 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	[nosave] bool mbVRTapSqueezeWas = true;			// ...was the left hand squeezed at the last update...
 +	[nosave] float mfVRTapAngle = 0.0f;				// ...how far the lever is open (radians, 0 shut)...
 +	[nosave] float mfVRTapAngleSet = -1.0f;			// ...as last posed on the lever...
-+	[nosave] cVector3f m_vVRTapPalmWas = cVector3f(0.0f);	// ...the left palm at the last update (for its pull)...
-+	[nosave] cVector3f m_vVRTapPullWay = cVector3f(0.0f);	// ...the way a pull opening it goes, from where the hand took it...
++	[nosave] float mfVRTapGripAlong = 0.0f;			// ...how far out on the rod the left hand holds it (meters)...
++	[nosave] cVector3f m_vVRTapOutInLever = cVector3f(0.0f);	// ...the side the hand came from, in the lever's own terms (along, up, across)...
++	[nosave] bool mbVRTapTurnRefSet = false;		// ...is the palm's place about the upright to turn it from known...
++	[nosave] cVector3f m_vVRTapPalmFlatTake = cVector3f(0.0f);	// ...that place (from the upright, level; world)...
++	[nosave] float mfVRTapHandTake = 0.0f;			// ...and where the hand had the lever then (radians)...
++	[nosave] float mfVRTapApart = 0.0f;				// ...how long the real hand has been gfVRTapSlip from the drawn one (seconds)...
++	[nosave] float mfVRTapLost = 0.0f;				// ...how long its controller has been unseen (seconds)...
 +	[nosave] float mfVRTapHand = 0.0f;				// ...where the hand would have the lever (radians open; for its weight)...
 +	[nosave] bool mbVRTapFreed = false;				// ...has it been freed from shut (seated again at shut)...
 +	[nosave] float mfVRTapStrainWait = 0.0f;		// ...until the next buzz of the strain...
@@ -13326,6 +14843,28 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	[nosave] bool mbVRFlareLitNow = false;		// ...and is the flare in the right hand burning (its throw move told to the mod)
 +	[nosave] cVector3f mvVRHintFlareCap = cVector3f(0.0f);	// (where the cap is, for its hint)
 +	[nosave] int mlVRFlareNotes = 0;			// (its "BunkerVR: FLARE:" notes so far)
++	[nosave] tString msVRPinEntity = "";		// BunkerVR: the grenade in the right hand whose pin is followed (VRUpdateGrenadePin)...
++	[nosave] int mlVRPinState = 0;				// ...0 in, 1 being drawn by the left first finger, 2 out on the finger, 3 gone...
++	[nosave] bool mbVRPinLeftOnWas = false;		// ...the mod said the left hand held it at the last update...
++	[nosave] bool mbVRPinAtWas = false;			// ...the left first finger was at the ring then...
++	[nosave] int mlVRPinMeasureSeen = 0;		// ...the last measure of the ring and finger seen (Prop_PlayerBody.hps)...
++	[nosave] int mlVRPinMeasureStale = 0;		// ...and the updates since it changed...
++	[nosave] cVector3f mvVRPinSnapIn = cVector3f(0.0f);	// ...the finger drawn on the ring, from the real one, in the right palm's terms...
++	[nosave] cVector3f mvVRPinFingerIn = cVector3f(0.0f);	// ...the first finger in the left palm's terms as it hooked the ring...
++	[nosave] int mlVRPinTicks = 0;				// ...the ticks of the hold given so far...
++	[nosave] bool mbVRPinGave = false;			// ...it has given...
++	[nosave] int mlVRPinDrags = 0;				// ...the ticks of its drag out given so far...
++	[nosave] float mfVRPinInWas = 0.0f;			// ...the furthest in along its line the finger has been since the take (meters, 0 or less)...
++	[nosave] float mfVRPinPullWas = 0.0f;		// ...the pull outward at the last update (meters)...
++	[nosave] float mfVRPinFreeFor = 0.0f;		// ...out this long (seconds)...
++	[nosave] cVector3f mvVRPinOutShift = cVector3f(0.0f);	// ...where the hand was drawn from the real one as it came out (world)...
++	[nosave] cVector3f mvVRPinHang = cVector3f(0.0f, -1.0f, 0.0f);	// ...and the way from the finger to the ring's bone, out on the finger
++	[nosave] int mlVRPinNotes = 0;				// (its "BunkerVR pin:" notes so far)
++	[nosave] float mfVRWheelUsedAt = -100.0f;	// BunkerVR: the lockdown wheel was last put on its shaft by hand then (not again for 0.5 s; VRUpdateWheelSeat)...
++	[nosave] bool mbVRWheelRefusedSaid = false;	// ...the game's refusal there logged...
++	[nosave] float mfVRWheelOffLast = 0.0f;		// ...how far its tip was from its place at the last look (meters)...
++	[nosave] float mfVRWheelDegreesLast = 0.0f;	// ...and its axle off the standing one's (degrees)...
++	[nosave] int mlVRWheelNotes = 0;			// (its "BunkerVR wheel:" notes so far)
 +	[nosave] cBunkerVRFit mVRFit;				// BunkerVR: the item in the right hand fitted into what it is used on (VRUpdateFit)...
 +	[nosave] tID m_idVRFitThing = tID_Invalid;	// ...the item it is for...
 +	[nosave] cMatrixf m_mtxVRFitGrip = cMatrixf_Identity;	// ...where that is in the hand (taken as it started)...
@@ -13481,6 +15020,9 @@ to af27116b6a0cb4eb614c63116f3d61f38d6734caefd5c041c48b886928aefdc4 843632
 +	[nosave] float mfVRPullGlow = 0.0f;	// BunkerVR: where the glow's band is on a thing to pull (VRGlowPullTargets)
 +	[nosave] float mfVRThrowBoost = 1.3f;	// BunkerVR: throw strength, from the mod's menu
 +	[nosave] bool mbVRGunPushKnown = false;	// BunkerVR: is where the gun was last update known?
++	[nosave] tID m_idVRGunTouched = tID_Invalid;	// BunkerVR: the loose thing the gun last touched (VRPushWithGun)...
++	[nosave] float mfVRGunTouchAgo = 100.0f;	// ...and how long ago (seconds)
++	[nosave] int mlVRGunNotes = 0;	// BunkerVR: the gun's notes written (VRGunNote)
 +	[nosave] cVector3f mvVRGunBackWas = cVector3f(0);
 +	[nosave] cVector3f mvVRGunDirWas = cVector3f(0);
 +	[nosave] int mlVRLayerCount = 0; // BunkerVR: counts updates between checks of the arms' drawing layer

@@ -25,6 +25,7 @@
 #include "motion.h"
 #include "pointer.h"
 #include "posetool.h"
+#include "resolution.h"
 #include "sampler.h"
 #include "scene.h"
 #include "settings.h"
@@ -417,6 +418,8 @@ struct EyeImage
     bool hasPicture;      // has this eye received a picture yet?
     XrPosef pose;         // where the eye was when its picture was drawn
     XrFovf fov;           // exactly which angles the picture covers (left, right, up, down)
+    int usedWidth, usedHeight; // the part of the eye's picture it fills (0 = all of it): from its left edge,
+    int usedFromBottom;        // and this far up, its middle at the picture's middle (see the cut-out)
 };
 static EyeImage g_eyes[2] = {};
 
@@ -610,6 +613,9 @@ static unsigned long long g_statPanelCopies = 0; // times the big panel's swapch
 // How evenly the headset's frames come: the time from one to the next.
 static double g_statLastFrameMs = 0, g_statWorstGapMs = 0, g_statPeriodMs = 0;
 static double g_displayPeriodMs = 0; // the headset's frame time, as it last said (not cleared with the statistics)
+static double g_nativePeriodMs = 0;  // the shortest it has said this session: the headset's own refresh (VrHeadsetFrameMs)
+static unsigned long long g_lateFramesSoFar = 0;    // the headset's frames missed this session, not after the processor ran over (VrLateFramesSoFar)
+static unsigned long long g_processorOverSoFar = 0; // frames whose processor work alone took longer than the headset's frame (VrProcessorOverSoFar)
 
 // Whether the game's logic is at half the headset's rate at the moment (see
 // VrGetLogicRate and UpdateLogicHalf), and the last ten headset frames, late
@@ -750,6 +756,10 @@ static void NoteLateFrame(bool late, double gapMs, double workMs)
     SceneLastFrame(parts, toTheEnd, worlds);
     double period = g_statPeriodMs;
     if (period > 1.0 && workMs > period) ++g_statFramesOver;
+    // (For the dynamic resolution: frames the processor alone took too long over, and frames missed when it did not.)
+    bool processorOver = period > 1.0 && workMs > period;
+    if (processorOver) ++g_processorOverSoFar;
+    if (late && !processorOver) ++g_lateFramesSoFar;
     if (workMs > g_statLongestWorkMs) g_statLongestWorkMs = workMs;
     if (parts[0] > g_statLongestUpdateMs) g_statLongestUpdateMs = parts[0];
 
@@ -835,6 +845,204 @@ static bool g_swapEyes = false; // testing aid: give each eye the other eye's po
 // finished picture sits in the engine's own "screen" target, so both eyes'
 // pictures are taken from there instead.
 static GLuint g_gamePicture = 0;
+
+// With the eyes drawn at the headset's own resolution (resolution.cpp), each
+// eye's picture is taken straight from the engine's own picture (its back
+// buffer) instead, whose shape is the eyes' view's, not the window's: the
+// window's copy of it would lose most of its pixels up and down.
+// VrNoteWorldPicture says after each eye's world whether that can be done.
+static GLuint g_backBufferPicture = 0; // the back buffer's framebuffer, if usable for the eye just drawn (else 0)
+static int g_backBufferDrawnWidth = 0, g_backBufferDrawnHeight = 0; // the part of it the world was drawn in
+static int g_backBufferFullWidth = 0, g_backBufferFullHeight = 0;   // and its whole size
+// The drawn part's place: drawn smaller (the dynamic resolution), the engine
+// draws at the top of its picture (it counts from the top; OpenGL from the
+// bottom), so the part starts this many rows up. BringDrawnPartToCorner
+// copies it into a picture of the mod's own, at the corner, before use.
+static int g_backBufferDrawnFromBottom = 0;
+static int g_gamePictureFromBottom = 0;
+static GLuint g_cornerTexture = 0, g_cornerFramebuffer = 0;
+static GLuint g_gamePictureOtherwise = 0; // where the eye would have been taken from but for the back buffer (TakeGamePictureFrom)
+static int g_cornerWidth = 0, g_cornerHeight = 0;
+static bool g_gamePictureIsBackBuffer = false; // g_gamePicture is the back buffer: its size is the drawn part's
+static int g_gamePictureWidth = 0, g_gamePictureHeight = 0;
+static int g_gamePictureFullWidth = 0, g_gamePictureFullHeight = 0; // the whole of it (larger with the dynamic resolution)
+static GLuint g_midFrameDrawTarget = 0;  // where the engine's finished picture was as the left eye's was taken (stereo in one frame)
+static bool g_pairFromBackBuffer = false; // the left eye of this frame came from the back buffer: so does the right eye's
+static unsigned long long g_statBackBufferEyes = 0, g_statWindowEyes = 0; // eyes taken from each (for the log)
+
+// The size of the game's picture the eyes are cut from (see g_gamePicture).
+static bool GamePictureSize(int& width, int& height)
+{
+    if (g_gamePictureIsBackBuffer && g_gamePictureWidth > 0 && g_gamePictureHeight > 0)
+    {
+        width = g_gamePictureWidth;
+        height = g_gamePictureHeight;
+        return true;
+    }
+    return GlGetPictureSize(g_gamePicture, width, height);
+}
+
+// The eyes' picture at the headset's own resolution: a view covering both
+// eyes (the same as the camera is given: the widest of the two eyes' angles in
+// each direction), at the pixel density the headset software asks for (its
+// recommended size over its own eye's angles, across and up and down: square
+// pixels when it asks for the same both ways, as the Rift CV1 does). For the
+// Rift CV1, 1344 x 1600 over 79.6 x 89.7 degrees gives 1544 x 1776.
+static void UpdateWantedPictureSize(const XrView eyes[2])
+{
+    int width = 0, height = 0;
+    if (GetSettings().headsetResolution && g_recommendedWidth >= 256 && g_recommendedHeight >= 256)
+    {
+        float tanAcross = 0, tanUpDown = 0, densityAcross = 0, densityUpDown = 0;
+        for (int i = 0; i < 2; ++i)
+        {
+            float l = tanf(-eyes[i].fov.angleLeft), r = tanf(eyes[i].fov.angleRight);
+            float u = tanf(eyes[i].fov.angleUp), d = tanf(-eyes[i].fov.angleDown);
+            if (l > tanAcross) tanAcross = l;
+            if (r > tanAcross) tanAcross = r;
+            if (u > tanUpDown) tanUpDown = u;
+            if (d > tanUpDown) tanUpDown = d;
+            if (l + r > 0.2f && g_recommendedWidth / (l + r) > densityAcross) densityAcross = g_recommendedWidth / (l + r);
+            if (u + d > 0.2f && g_recommendedHeight / (u + d) > densityUpDown) densityUpDown = g_recommendedHeight / (u + d);
+        }
+        if (tanAcross > 0.1f && tanUpDown > 0.1f && tanAcross < 10.0f && tanUpDown < 10.0f && densityAcross > 0 && densityUpDown > 0)
+        {
+            width = 2 * (int)floorf(tanAcross * densityAcross + 0.5f);   // 2 x tanAcross x density, in even pixels
+            height = 2 * (int)floorf(tanUpDown * densityUpDown + 0.5f);
+        }
+    }
+
+    // Changed only by more than 1% (a headset's angles can wobble by a hair).
+    static int lastWidth = 0, lastHeight = 0;
+    int widthChange = width > lastWidth ? width - lastWidth : lastWidth - width;
+    int heightChange = height > lastHeight ? height - lastHeight : lastHeight - height;
+    bool changed = (width == 0) != (lastWidth == 0) || widthChange * 100 > lastWidth || heightChange * 100 > lastHeight;
+    if (!changed) return;
+    lastWidth = width;
+    lastHeight = height;
+    ResolutionSetWanted(width, height);
+}
+
+// After each eye's world (VrNoteWorldPicture): can that eye's picture be taken
+// from the engine's back buffer? Sets g_backBufferPicture (0 if not).
+static void FindBackBufferPicture(void* scene, void* viewport)
+{
+    g_backBufferPicture = 0;
+    int givenWidth = 0, givenHeight = 0;
+    if (!GetSettings().headsetResolution || !ResolutionGiven(givenWidth, givenHeight) || scene == nullptr || viewport == nullptr) return;
+
+    // The engine's back buffer, as its low-level graphics keeps it: its size,
+    // and its framebuffer object (the OpenGL name at +0x90).
+    void* graphics = *(void**)((char*)scene + 0x30);
+    const char* lowLevel = graphics ? *(const char**)((char*)graphics + 0x30) : nullptr;
+    if (lowLevel == nullptr) return;
+    int bufferWidth = *(const int*)(lowLevel + 0x738), bufferHeight = *(const int*)(lowLevel + 0x73C);
+    const char* framebufferObject = *(const char* const*)(lowLevel + 0x740);
+    if (framebufferObject == nullptr || bufferWidth != givenWidth || bufferHeight != givenHeight) return;
+    GLuint name = *(const GLuint*)(framebufferObject + 0x90);
+
+    // The part of it the world was drawn in (the whole of it unless the
+    // engine's own dynamic resolution is on): from its corner.
+    const int* drawnAt = (const int*)((char*)viewport + 0x98);
+    const int* drawnSize = (const int*)((char*)viewport + 0xA0);
+    if (drawnAt[0] != 0 || drawnAt[1] != 0 || drawnSize[0] < 64 || drawnSize[1] < 64 || drawnSize[0] > bufferWidth ||
+        drawnSize[1] > bufferHeight)
+        return;
+
+    // Checked once for each framebuffer: OpenGL knows it as one, and its
+    // picture is the back buffer's size. (If not, checked again every 30
+    // eyes: a framebuffer just made again may not be finished yet.)
+    static const char* checkedObject = nullptr;
+    static GLuint checkedName = 0;
+    static int checkedWidth = 0, checkedHeight = 0;
+    static bool checkedGood = false;
+    static int recheckIn = 0;
+    bool changed = framebufferObject != checkedObject || name != checkedName || bufferWidth != checkedWidth || bufferHeight != checkedHeight;
+    if (changed || (!checkedGood && --recheckIn <= 0))
+    {
+        bool wasGood = checkedGood;
+        checkedObject = framebufferObject;
+        checkedName = name;
+        checkedWidth = bufferWidth;
+        checkedHeight = bufferHeight;
+        int width = 0, height = 0;
+        checkedGood = name != 0 && GlLoadFunctions() && GlGetFramebufferSize(name, width, height) && width == bufferWidth &&
+                      height == bufferHeight;
+        recheckIn = 30;
+        static int failLogsLeft = 10;
+        if (checkedGood && (changed || !wasGood))
+            Log("VR: each eye is taken straight from the game's own %d x %d picture (drawing target %u).", bufferWidth, bufferHeight, name);
+        else if (!checkedGood && (changed || wasGood) && failLogsLeft > 0)
+        {
+            --failLogsLeft;
+            Log("VR: the game's own %d x %d picture could not be read (drawing target %u holds %d x %d): the eyes are taken from the "
+                "window's picture.", bufferWidth, bufferHeight, name, width, height);
+        }
+    }
+    if (!checkedGood) return;
+    g_backBufferPicture = name;
+    g_backBufferDrawnWidth = drawnSize[0];
+    g_backBufferDrawnHeight = drawnSize[1];
+    g_backBufferFullWidth = bufferWidth;
+    g_backBufferFullHeight = bufferHeight;
+    g_backBufferDrawnFromBottom = bufferHeight - drawnSize[1];
+}
+
+// Points g_gamePicture at the picture of the eye just drawn: the engine's
+// back buffer if VrNoteWorldPicture found it usable, else `otherwise`.
+static void TakeGamePictureFrom(GLuint otherwise)
+{
+    g_gamePictureOtherwise = otherwise;
+    if (g_backBufferPicture != 0)
+    {
+        g_gamePicture = g_backBufferPicture;
+        g_gamePictureIsBackBuffer = true;
+        g_gamePictureWidth = g_backBufferDrawnWidth;
+        g_gamePictureHeight = g_backBufferDrawnHeight;
+        g_gamePictureFullWidth = g_backBufferFullWidth;
+        g_gamePictureFullHeight = g_backBufferFullHeight;
+        g_gamePictureFromBottom = g_backBufferDrawnFromBottom;
+        ++g_statBackBufferEyes;
+    }
+    else
+    {
+        g_gamePicture = otherwise;
+        g_gamePictureIsBackBuffer = false;
+        g_gamePictureFromBottom = 0;
+        ++g_statWindowEyes;
+    }
+}
+
+// The world drawn smaller (the dynamic resolution) sits at the top of the
+// engine's picture: copied, pixel for pixel, into the corner of a picture of
+// the mod's own, which the eye is then taken from (the hands and effects drawn
+// into it, the cut-out, the monitor's copy), as everything counts from the
+// corner. Drawn whole, nothing is copied. Call before the picture is used,
+// with the game's OpenGL settings kept (RunProtected).
+static void BringDrawnPartToCorner()
+{
+    if (!g_gamePictureIsBackBuffer || g_gamePictureFromBottom <= 0 || g_gamePicture == 0) return;
+    int width = g_gamePictureWidth, height = g_gamePictureHeight;
+    if (g_cornerTexture == 0 || g_cornerWidth < g_gamePictureFullWidth || g_cornerHeight < g_gamePictureFullHeight)
+    {
+        GlDeleteTarget(g_cornerTexture, g_cornerFramebuffer);
+        g_cornerWidth = g_cornerHeight = 0;
+        if (!GlCreateTarget(g_gamePictureFullWidth, g_gamePictureFullHeight, g_cornerTexture, g_cornerFramebuffer))
+        {
+            // (Then from where the engine's finished picture is, as before: the
+            // eye then keeps the headset picture's size, see the cut-out.)
+            g_gamePicture = g_gamePictureOtherwise;
+            g_gamePictureIsBackBuffer = false;
+            g_gamePictureFromBottom = 0;
+            return;
+        }
+        g_cornerWidth = g_gamePictureFullWidth;
+        g_cornerHeight = g_gamePictureFullHeight;
+    }
+    GlCopy(g_gamePicture, 0, g_gamePictureFromBottom, width, g_gamePictureFromBottom + height, g_cornerFramebuffer, 0, 0, width, height);
+    g_gamePicture = g_cornerFramebuffer;
+    g_gamePictureFromBottom = 0;
+}
 
 // "Straight ahead": the facing direction and position the head pose is measured from.
 static bool g_haveReference = false;
@@ -1016,6 +1224,179 @@ static void ChooseHeadsetFloor(const char* runtimeName, const char* systemName)
     SaveSettings();
 }
 
+// ---- The headset's tracking jumping ----
+// A headset's tracking can jump: after losing sight of the headset and the
+// controllers for a moment (a hand reaching low, out of a Rift's sensors'
+// view), the headset software can find them again tens of centimeters higher
+// or lower than they really are, all in one frame, and keep them there. The
+// view would leave the body by as much, and centering could not put it back,
+// since the view's height comes from the floor (SavedHeightFromFloor).
+// A real head moves up or down at 4 m/s at most (a fast duck), some 5 cm in a
+// frame. So a step of the head's height of at least kJumpLeast in one frame,
+// and faster than kJumpSpeed however long the frame took, is taken to be the
+// tracking, not the player:
+// the room (g_floorSpace) is moved by as much, as a new LOCAL space with the
+// whole offset (g_roomShiftY), so the head, the hands and everything kept in
+// the room's terms (the center, the panels, a hand held while lost) stay
+// where they were, and the view stays on the body. The play area, which did
+// not jump, is taken with the offset added back (UpdateStageFloor), so the
+// floor stays where it was. For a moment after such a step (kJumpSettleMs) a
+// smaller one is taken too: the software's first answers after finding them
+// again can wander before they settle. Not judged: two frames further apart
+// than kJumpLongestFrameMs (a hitch: anything could have happened between); a
+// head the software has not tracked for kJumpTrackedWithinMs (finding it again
+// after a longer loss: its new place is the real one); the first seconds of a
+// session; the second after the headset's own "Reset view"; a frame in which
+// the play area moved by over 2 cm (the room itself was moved, not the head).
+// Only the height is judged: a sideways jump is put right by centering.
+static const float kJumpLeast = 0.20f;            // meters in one frame...
+static const float kJumpSpeed = 8.0f;             // ...and faster than this over the frame's time (m/s; twice a fast duck's)
+static const float kJumpSettleLeast = 0.08f;      // just after a jump, a step this big (meters) is taken too
+static const double kJumpSettleMs = 250.0;
+static const double kJumpLongestFrameMs = 100.0;
+static const double kJumpTrackedWithinMs = 500.0;
+static const double kJumpQuietMs = 2000.0;        // none taken this long after a session's first frame
+static float g_roomShiftY = 0.0f;                 // the room above the headset software's own LOCAL space (meters)
+static bool g_jumpHavePrevious = false;
+static float g_jumpPreviousY = 0.0f;              // the head's height last frame, in the room
+static XrTime g_jumpPreviousTime = 0;
+static bool g_jumpStageWasKnown = false;
+static float g_jumpStageWasY = 0.0f;              // the play area's height last frame, in the software's own LOCAL terms
+static double g_jumpTrackedMs = -1.0e12;          // when the head was last tracked (not only guessed)
+static bool g_jumpTrackBitSeen = false;           // has the software ever said the head is tracked? (if not, it is believed)
+static bool g_jumpFirstFrameSeen = false;
+static double g_jumpSettleUntilMs = -1.0;         // a jump just taken: until then smaller steps are taken too (below 0: none)
+static double g_jumpQuietUntilMs = 0.0;
+static int g_jumpCount = 0;                       // steps taken this session
+
+// A new session: its room is the headset software's own (no offset).
+static void ResetJumpWatch()
+{
+    g_roomShiftY = 0.0f;
+    g_jumpHavePrevious = false;
+    g_jumpStageWasKnown = false;
+    g_jumpTrackedMs = -1.0e12;
+    g_jumpTrackBitSeen = false;
+    g_jumpFirstFrameSeen = false;
+    g_jumpSettleUntilMs = -1.0;
+    g_jumpQuietUntilMs = 0.0;
+    g_jumpCount = 0;
+}
+
+// The headset's own "Reset view" moved the room: the head's last height is in
+// the old one, and nothing is judged for a second.
+static void JumpWatchRoomMoved()
+{
+    g_jumpHavePrevious = false;
+    g_jumpStageWasKnown = false;
+    g_jumpQuietUntilMs = NowMs() + 1000.0;
+}
+
+// Moves the room up by `byY` (meters): a new LOCAL space with the whole offset
+// takes the old one's place. False (and the room left as it is) if the
+// headset software refuses it.
+static bool MoveRoomBy(float byY)
+{
+    XrReferenceSpaceCreateInfo info = { XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
+    info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    info.poseInReferenceSpace.orientation.w = 1.0f;
+    info.poseInReferenceSpace.position.y = g_roomShiftY + byY;
+    XrSpace moved = XR_NULL_HANDLE;
+    XrResult made = xrCreateReferenceSpace(g_session, &info, &moved);
+    if (XR_FAILED(made) || moved == XR_NULL_HANDLE)
+    {
+        static int logsLeft = 3;
+        if (logsLeft > 0)
+        {
+            --logsLeft;
+            Log("VR: TRACKING JUMP: the room could not be moved (error %d): the view follows the jump.", (int)made);
+        }
+        return false;
+    }
+    if (g_floorSpace != XR_NULL_HANDLE) xrDestroySpace(g_floorSpace);
+    g_floorSpace = moved;
+    g_roomShiftY += byY;
+    return true;
+}
+
+// Each headset frame, the head just located in the room at `time` (before
+// anything else is located in it this frame). When the room is moved, `head`
+// is changed to where the head is in the moved room.
+static void WatchTrackingJump(XrSpaceLocation& head, XrTime time)
+{
+    if ((head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) == 0) return;
+    double now = NowMs();
+    bool tracked = (head.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT) != 0;
+    if (tracked) g_jumpTrackBitSeen = true;
+    double trackedAgoMs = now - g_jumpTrackedMs; // (up to the frame before)
+    if (tracked || !g_jumpTrackBitSeen) g_jumpTrackedMs = now;
+    if (!g_jumpFirstFrameSeen)
+    {
+        g_jumpFirstFrameSeen = true;
+        g_jumpQuietUntilMs = now + kJumpQuietMs;
+    }
+
+    // The play area this frame, in the software's own LOCAL terms.
+    bool stageKnown = false;
+    float stageY = 0.0f;
+    if (g_stageSpace != XR_NULL_HANDLE)
+    {
+        XrSpaceLocation stage = { XR_TYPE_SPACE_LOCATION };
+        if (XR_SUCCEEDED(xrLocateSpace(g_stageSpace, g_floorSpace, time, &stage)) &&
+            (stage.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0)
+        {
+            stageKnown = true;
+            stageY = stage.pose.position.y + g_roomShiftY;
+        }
+    }
+    bool stageMoved = stageKnown && g_jumpStageWasKnown && fabsf(stageY - g_jumpStageWasY) > 0.02f;
+    g_jumpStageWasKnown = stageKnown;
+    g_jumpStageWasY = stageY;
+
+    float y = head.pose.position.y;
+    if (g_jumpHavePrevious)
+    {
+        double frameMs = (double)(time - g_jumpPreviousTime) / 1.0e6; // (XrTime counts nanoseconds)
+        float step = y - g_jumpPreviousY;
+        bool settling = now < g_jumpSettleUntilMs;
+        float least = settling ? kJumpSettleLeast : kJumpLeast;
+        float bySpeed = kJumpSpeed * (float)(frameMs / 1000.0);
+        if (bySpeed > least) least = bySpeed;
+        bool judged = frameMs > 0.0 && frameMs <= kJumpLongestFrameMs && now >= g_jumpQuietUntilMs &&
+                      trackedAgoMs <= kJumpTrackedWithinMs && !stageMoved;
+        if (judged && fabsf(step) >= least && MoveRoomBy(step))
+        {
+            head.pose.position.y -= step;
+            y -= step;
+            g_jumpSettleUntilMs = now + kJumpSettleMs;
+            ++g_jumpCount;
+            static int logsLeft = 30;
+            if (logsLeft > 0)
+            {
+                --logsLeft;
+                Log("VR: TRACKING JUMP: the headset's tracking put the head %.1f cm %s in one frame (%.1f ms; no head moves "
+                    "%.0f cm in a frame and %.0f m/s): the room is moved to match, so the view stays on the body (the room "
+                    "now %+.1f cm from the headset software's own; %d step(s) taken this session).",
+                    fabsf(step) * 100.0f, step > 0.0f ? "higher" : "lower", frameMs, least * 100.0f, kJumpSpeed,
+                    g_roomShiftY * 100.0f, g_jumpCount);
+            }
+        }
+    }
+    if (g_jumpSettleUntilMs >= 0.0 && now >= g_jumpSettleUntilMs)
+    {
+        g_jumpSettleUntilMs = -1.0;
+        static int logsLeft = 10;
+        if (logsLeft > 0)
+        {
+            --logsLeft;
+            Log("VR: TRACKING JUMP: settled; the room stays %+.1f cm from the headset software's own.", g_roomShiftY * 100.0f);
+        }
+    }
+    g_jumpHavePrevious = true;
+    g_jumpPreviousY = y;
+    g_jumpPreviousTime = time;
+}
+
 // Once per headset frame. A play area is believed when it is well below the
 // room's zero (the head's height when the headset's software set the room),
 // or, on SteamVR, whose play area always comes from its room setup and which
@@ -1031,7 +1412,9 @@ static void UpdateStageFloor(XrTime time, bool headKnown, float headY)
     XrSpaceLocation location = { XR_TYPE_SPACE_LOCATION };
     bool located = XR_SUCCEEDED(xrLocateSpace(g_stageSpace, g_floorSpace, time, &location)) &&
                    (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
-    float y = location.pose.position.y;
+    // (The play area doesn't jump with the head: in a room moved for a tracking
+    // jump it is taken with the room's offset added back, see WatchTrackingJump.)
+    float y = location.pose.position.y + g_roomShiftY;
     bool known = located && (y < -0.30f || (g_runtimeSteamVr && headKnown && headY - y > kStageHeadAbove) ||
                              (g_stageFloorKnown && fabsf(y - g_stageFloorY) < 0.02f));
     if (known != g_stageFloorKnown)
@@ -1047,17 +1430,17 @@ static void UpdateStageFloor(XrTime time, bool headKnown, float headY)
         }
     }
     // Logged in case the play area's floor moves when the headset software resets the view.
-    else if (known && fabsf(location.pose.position.y - g_stageFloorY) > 0.02f)
+    else if (known && fabsf(y - g_stageFloorY) > 0.02f)
     {
         static int moveLogsLeft = 10;
         if (moveLogsLeft > 0)
         {
             --moveLogsLeft;
-            Log("VR: the play area's floor moved to %.0f cm below the room's zero height.", -location.pose.position.y * 100.0f);
+            Log("VR: the play area's floor moved to %.0f cm below the room's zero height.", -y * 100.0f);
         }
     }
     g_stageFloorKnown = known;
-    if (known) g_stageFloorY = location.pose.position.y;
+    if (known) g_stageFloorY = y;
 }
 
 // The saved height: at every centering (the player's own, after a scene,
@@ -1727,8 +2110,9 @@ void VrLogTimings()
                                  : (settings.pairFrames ? "both drawn per headset frame"
                                                         : (settings.bothEyes ? "taking turns, same moment" : "taking turns")));
         // If one eye ever lags the other, these two numbers will differ.
-        Log("VR: new pictures: left eye %llu, right eye %llu; frames shown with both eyes %llu.",
-            g_statLeftPictures, g_statRightPictures, g_statEyesShown);
+        Log("VR: new pictures: left eye %llu, right eye %llu; frames shown with both eyes %llu. Eyes taken from the game's own "
+            "picture %llu, from the window's %llu.",
+            g_statLeftPictures, g_statRightPictures, g_statEyesShown, g_statBackBufferEyes, g_statWindowEyes);
         if (settings.logicAtHeadsetRate && settings.logicHalfRate)
             Log("VR: the game's logic was at half the headset's rate for %llu of those frames; it changed rate %llu times.",
                 g_statHalfFrames, g_statLogicChanges);
@@ -1744,6 +2128,7 @@ void VrLogTimings()
     g_statLateRuns = g_statLateRunsOver = g_statLateRunsTwo = g_statLateRunsFinish = g_statFramesOver = 0;
     g_statLongestWorkMs = g_statLongestUpdateMs = 0;
     g_statLeftPictures = g_statRightPictures = g_statEyesShown = 0;
+    g_statBackBufferEyes = g_statWindowEyes = 0;
     g_statHeadsetFrames = g_statLateFrames = 0;
     g_statHalfFrames = g_statLogicChanges = 0;
     g_statMissedFrames = g_statMissedNoPose = 0;
@@ -3179,8 +3564,8 @@ static void SetInteractHeld(bool held)
     if (logsLeft > 0)
     {
         --logsLeft;
-        Log("VR: controller squeeze %s -> the game's interact button is %s.", held ? "pressed" : "let go",
-            held ? "held down" : "released");
+        Log("VR: a controller press %s -> the game's interact button is %s%s.", held ? "begun" : "ended",
+            held ? "held down" : "released", g_pointerActive ? " (on the game's menu: the trigger)" : "");
     }
 }
 
@@ -3240,7 +3625,7 @@ enum HandUse
     kHandHeal,    // unused (a right hand pressing a bandage or medkit to the chest)
     kHandTin,     // left hand on the bandage tin (or medkit) in the right hand, to pull the roll out
     kHandCord,    // right hand on the flashlight's cord (the flashlight is in the left)
-    kHandPin,     // left hand on the pin of the grenade in the right hand
+    kHandPin,     // unused (the grenade's ring is a tool's part now: kHandOnGun, LeftHoldsPin)
     kHandGrenade, // right hand gripping a grenade, ready to throw it
     kHandReach,   // left hand squeezed with the gun or an item ready in the right, touching nothing yet
     kHandNothing  // squeezing, but with nothing to do until it lets go
@@ -3329,6 +3714,24 @@ static void PouchOffsetWords(char* out, int size)
     snprintf(out, (size_t)size, " (the palm %.0f cm %s, %.0f cm %s, %.0f cm %s of the pouch's spot)",
              fabsf(right) * 100.0f, right >= 0.0f ? "right" : "left", fabsf(dy) * 100.0f, dy >= 0.0f ? "above" : "below",
              fabsf(ahead) * 100.0f, ahead >= 0.0f ? "in front" : "behind");
+}
+
+// Is the ammo pouch known to be empty for the gun in the hand? Its count as the gun's own script last reported it
+// (CameraRevolverCounts: the revolver's spare bullets, or the shotgun's spare shells while it is held). Not reported
+// lately: not known, and a take is never refused on a stale count.
+static bool PouchKnownEmpty()
+{
+    int loaded = 0, spare = 0;
+    return CameraRevolverCounts(loaded, spare) && spare <= 0;
+}
+
+// For the log: a squeeze at the empty pouch refused (the first few times).
+static void PouchEmptyNote(const char* gun)
+{
+    static int logsLeft = 6;
+    if (logsLeft <= 0) return;
+    --logsLeft;
+    Log("VR: left hand squeezed at the ammo pouch with %s, but it is empty -> refused (a soft tap), nothing taken.", gun);
 }
 
 static float g_rightHandSpeed = 0.0f;     // the fastest the right hand moved in the last moments, meters a second
@@ -3440,13 +3843,26 @@ static void UpdateTakePulls(bool pointing)
     }
 }
 
-// In the game's menus (a hand is pointing at the panel):
-//   trigger = a click. The button goes down and up by itself, and the pointer
-//             holds still meanwhile, so a click can never turn into a drag.
-//   grip    = hold. The button stays down while the grip is squeezed, for
-//             dragging things (inventory) and sliders.
-static bool g_menuPressByGrip = false;
+// In the game's menus (a hand is pointing at the panel), the trigger presses
+// the game's button: a short press is a click (the pointer holds still where
+// it was pressed, so a click never turns into a drag); held, the button stays
+// down while the trigger is, for dragging things (the inventory's items,
+// sliders). The grip presses nothing there.
+// The pointer holds still through the whole press until the hand's line has
+// moved kMenuDragSlopRad from where it pressed; then it is a drag, and the
+// pointer follows. Pulling a trigger turns the controller a little (the
+// "Heisenberg effect" of pointing in VR), and a hand held out drifts; the
+// game's inventory counts a press let go more than about 2 of its units (a
+// few millimetres on the panel) from where it began as a drag, which never
+// uses the item. (VR interface kits do the same with a drag threshold.)
+static bool g_menuPressOnlyDrags = false; // the last press on the game's menus was held long: it only drags (roll 7017)
 static double g_pointerFrozenUntil = 0;
+static bool g_pointerPressHold = false;   // a trigger press on the game's menus not yet a drag: the pointer holds still
+static bool g_pointerPressKnown = false;  // where it was pressed (g_pointerPressU, V) is known
+static float g_pointerPressU = 0.5f, g_pointerPressV = 0.5f; // (the panel's 0 to 1 across and down)
+static float g_pointerSentU = 0.5f, g_pointerSentV = 0.5f;   // where the game's pointer was last put
+static float g_pointerPressMoved = 0.0f;  // how far the hand's line has moved from there (radians)
+static const float kMenuDragSlopRad = 0.035f; // 2 degrees: about 5 cm on the panel at its 1.5 m
 static double g_gameMenuPressMs = -1000000.0; // when a hand last pressed on the game's menus (the cursor's pulse)
 static double g_gameMenuFocusMs = -1000000.0; // when a button of the game's menus last came into focus (cVR_MenuFocus)
 
@@ -3527,9 +3943,9 @@ void VrMenuFocus()
     if (g_pointerActive) HoverBuzz(g_pointerHand); // (only while a hand steers the game's mouse: not for the keyboard)
 }
 
-bool VrMenuPressWasGrip()
+bool VrMenuPressOnlyDrags()
 {
-    return g_menuPressByGrip;
+    return g_menuPressOnlyDrags;
 }
 
 int VrGetScriptHoldMask()
@@ -3659,6 +4075,22 @@ void VrLeftAtWork()
 static bool LeftAtWorkNow()
 {
     return g_leftAtWorkMs > 0.0 && NowMs() - g_leftAtWorkMs < kRightFittedMs;
+}
+
+// The left hand has a grenade's ring hooked on its finger, drawing the pin (the ring is
+// taken as a tool's other part is: kHandOnGun). Never put away or stored meanwhile.
+static bool LeftHoldsPin(int rightKind)
+{
+    return rightKind == kItemGrenade && g_handUse[0] == kHandOnGun;
+}
+
+// The body script has drawn the grenade's pin all the way out (cVR_PinOut): taken up by
+// UpdateGrabInput on its next pass, which makes the grenade live.
+static volatile LONG g_pinOutTold = 0;
+
+void VrPinOut()
+{
+    InterlockedExchange(&g_pinOutTold, 1);
 }
 
 // When the body script last said a knockdown, a kill or a death is playing
@@ -4034,24 +4466,31 @@ static void UpdateGrabInput()
     static bool gripWasDown[2] = { false, false }, triggerWasDown[2] = { false, false };
     bool gripDown[2], triggerDown[2], gripPressed = false, triggerPressed = false;
     int pressHand = -1; // the hand that pressed this frame (a grip counts before a trigger)
+    int triggerHand = -1; // the hand whose trigger went down this frame (the game's menus press by the trigger only)
     for (int hand = 0; hand < 2; ++hand)
     {
         gripDown[hand] = grip[hand] > (gripWasDown[hand] ? kRelease : kPress);
         triggerDown[hand] = trigger[hand] > (triggerWasDown[hand] ? kRelease : kPress);
         if (gripDown[hand] && !gripWasDown[hand] && !gripPressed) pressHand = hand;
         else if (triggerDown[hand] && !triggerWasDown[hand] && !gripPressed && !triggerPressed) pressHand = hand;
+        if (triggerDown[hand] && !triggerWasDown[hand] && triggerHand < 0) triggerHand = hand;
         gripPressed = gripPressed || (gripDown[hand] && !gripWasDown[hand]);
         triggerPressed = triggerPressed || (triggerDown[hand] && !triggerWasDown[hand]);
         gripWasDown[hand] = gripDown[hand];
         triggerWasDown[hand] = triggerDown[hand];
     }
 
-    // --- In one of the game's menus: the trigger clicks, the grip holds.
-    static bool menuMode = false, menuHold = false, menuHoldFromBefore = false, menuClick = false;
-    static double menuClickUntil = 0;
+    // --- In one of the game's menus: the trigger presses the game's button. A short press is a click (the pointer held
+    // --- still a moment, so a click never turns into a drag); held, the button stays down while the trigger is, so
+    // --- things are dragged (the inventory's items, sliders), and past kMenuHoldMs the press only drags (the
+    // --- inventory asks, roll 7017: let go where it began, it does not use the item). The grip presses nothing there.
+    static bool menuMode = false, menuHold = false, menuHoldFromBefore = false, menuTrigger = false;
+    static int menuTriggerHand = -1;
+    static double menuTriggerFrom = 0;
+    const double kMenuClickMs = 90.0;  // the button is down at least this long, so the game sees the press
+    const double kMenuHoldMs = 450.0;  // held longer, the press only drags
     // (A press by the hand not steering the pointer waits a moment for the pointer to move to it: see below.)
     static int waitingHand = -1;
-    static bool waitingGrip = false;
     static double waitingUntil = 0;
     // (The hand holding a thing by the game's own grab as the menu came, or -1: see below.)
     static int menuGameHand = -1;
@@ -4066,7 +4505,8 @@ static void UpdateGrabInput()
             // Just arrived in a menu. If the button was already held for
             // something in the game, it stays held until that hand lets go.
             menuMode = true;
-            menuClick = false;
+            menuTrigger = false;
+            menuTriggerHand = -1;
             menuHold = g_grabHeld;
             menuHoldFromBefore = g_grabHeld;
             // (A thing held by the game's grab, by that hand: the game drops it the moment its button is up when it
@@ -4077,10 +4517,29 @@ static void UpdateGrabInput()
                     if (g_handUse[hand] == kHandGame) menuGameHand = hand;
         }
 
-        if (menuClick && now > menuClickUntil)
+        // The trigger's press: up once that trigger is let go (after kMenuClickMs at least); past kMenuHoldMs, a drag.
+        if (menuTrigger)
         {
-            SetInteractHeld(false);
-            menuClick = false;
+            bool still = menuTriggerHand >= 0 && triggerDown[menuTriggerHand];
+            if (still && now - menuTriggerFrom >= kMenuHoldMs) g_menuPressOnlyDrags = true;
+            if (!still && now - menuTriggerFrom >= kMenuClickMs)
+            {
+                SetInteractHeld(false);
+                menuTrigger = false;
+                menuTriggerHand = -1;
+                // (Let go before it became a drag: the pointer stays where it was pressed a moment longer, so the
+                // game sees the button come up there.)
+                static int notes = 0;
+                if (notes < 30)
+                {
+                    ++notes;
+                    Log("VR: menu press let go after %.0f ms, the hand %.1f degrees from where it pressed: %s.", now - menuTriggerFrom,
+                        g_pointerPressMoved * 57.2958f,
+                        g_pointerPressHold ? (g_menuPressOnlyDrags ? "held still, past a click (only a drag)" : "a click") : "a drag");
+                }
+                if (g_pointerPressHold) g_pointerFrozenUntil = now + 100.0;
+                g_pointerPressHold = false;
+            }
         }
         // (The game's grab: let go of only as its own hand opens.)
         bool holdLetGo = menuGameHand >= 0 && menuHoldFromBefore ? !gripDown[menuGameHand]
@@ -4095,48 +4554,37 @@ static void UpdateGrabInput()
         // A press by the hand that is not steering the pointer: the pointer
         // goes to that hand first, and the press follows a moment later, once
         // the game has seen the pointer move.
-        if (pressHand >= 0 && pressHand != g_pointerHand && g_pointerHit[pressHand] && !menuHold && !menuClick && !g_grabHeld)
+        int pressingHand = triggerPressed ? triggerHand : -1;
+        if (triggerHand >= 0 && triggerHand != g_pointerHand && g_pointerHit[triggerHand] && !menuHold && !menuTrigger && !g_grabHeld)
         {
-            g_menuHand = pressHand;
-            waitingHand = pressHand;
-            waitingGrip = gripPressed;
+            g_menuHand = triggerHand;
+            waitingHand = triggerHand;
             waitingUntil = now + 90.0;
-            gripPressed = false;
-            triggerPressed = false;
+            pressingHand = -1;
         }
-        else if (pressHand >= 0)
+        else if (triggerHand >= 0)
         {
-            g_menuHand = pressHand;
+            g_menuHand = triggerHand;
         }
         if (waitingHand >= 0 && now >= waitingUntil)
         {
-            if (waitingGrip) gripPressed = gripDown[waitingHand]; // still squeezed?
-            else triggerPressed = true;
+            pressingHand = waitingHand; // (let go meanwhile: still a click, kMenuClickMs long)
             waitingHand = -1;
         }
 
-        if (!menuHold && !menuClick && !g_grabHeld)
+        if (pressingHand >= 0 && !menuHold && !menuTrigger && !g_grabHeld)
         {
-            if (gripPressed)
-            {
-                g_menuPressByGrip = true;
-                SetInteractHeld(true);
-                menuHold = g_grabHeld;
-                if (g_grabHeld) g_gameMenuPressMs = now; // (the cursor's pulse)
-                if (g_grabHeld && g_pointerActive) PressBuzz(g_pointerHand);
-            }
-            else if (triggerPressed)
-            {
-                g_menuPressByGrip = false;
-                SetInteractHeld(true);
-                menuClick = g_grabHeld;
-                menuClickUntil = now + 90.0;
-                g_pointerFrozenUntil = now + 170.0;
-                if (g_grabHeld) g_gameMenuPressMs = now;
-                if (g_grabHeld && g_pointerActive) PressBuzz(g_pointerHand);
-            }
+            g_menuPressOnlyDrags = false;
+            SetInteractHeld(true);
+            menuTrigger = g_grabHeld;
+            menuTriggerHand = pressingHand;
+            menuTriggerFrom = now;
+            g_pointerPressHold = g_grabHeld;
+            g_pointerPressKnown = false;
+            g_pointerPressMoved = 0.0f;
+            if (g_grabHeld) g_gameMenuPressMs = now; // (the cursor's pulse)
+            if (g_grabHeld && g_pointerActive) PressBuzz(g_pointerHand);
         }
-
         for (int hand = 0; hand < 2; ++hand)
         {
             g_handDown[hand] = gripDown[hand] || triggerDown[hand]; // not a new squeeze when the menu closes
@@ -4161,13 +4609,15 @@ static void UpdateGrabInput()
         // move to the other hand (it would click on the next menu at once). (Not while the hand holding a thing by
         // the game's grab since before the menu still squeezes: it goes on holding it.)
         menuMode = false;
-        bool gameHoldGoesOn = menuHold && menuHoldFromBefore && !menuClick && menuGameHand >= 0 && gripDown[menuGameHand];
-        if ((menuHold || menuClick) && !gameHoldGoesOn) SetInteractHeld(false);
+        bool gameHoldGoesOn = menuHold && menuHoldFromBefore && !menuTrigger && menuGameHand >= 0 && gripDown[menuGameHand];
+        if ((menuHold || menuTrigger) && !gameHoldGoesOn) SetInteractHeld(false);
         menuHold = false;
         menuHoldFromBefore = false;
-        menuClick = false;
+        menuTrigger = false;
+        menuTriggerHand = -1;
         menuGameHand = -1;
         waitingHand = -1;
+        g_pointerPressHold = false;
     }
     // A game menu or the inventory up (its cursor shown: the game's mouse not in its look mode) with no hand on the
     // panel: a squeeze presses nothing, nor does the trigger fire, or it would click wherever the cursor was left (a
@@ -4314,7 +4764,9 @@ static void UpdateGrabInput()
         if (!g_rightAtChestSlot) g_slotDone = false;
         bool here = !g_slotDone && g_rightAtChestSlot && !holsterGrab && !shoulderGrab && !gunMode && !g_reloadKeyDown && !RightFittedNow() && !CameraInventoryOpen();
         bool takeOut = here && kind == kItemNone && !g_handDown[1] && (carried & kCarryChestItem) != 0 && CameraTouchKind(1) == kTouchNothing;
-        slotTakes = here && kind != kItemNone && (carried & kCarryChestTakes) != 0 && !(kind == kItemGrenade && g_grenadeArmed) &&
+        // (Never a grenade whose pin is out, or on its way out in the left hand: it would go into the pockets live,
+        // or with its pin half drawn.)
+        slotTakes = here && kind != kItemNone && (carried & kCarryChestTakes) != 0 && !(kind == kItemGrenade && (g_grenadeArmed || LeftHoldsPin(kind))) &&
                     !(kind == kItemHealth && g_bandagePhase == 1);
         static bool wasReady = false;
         static double slotTickMs = 0.0;
@@ -4440,7 +4892,8 @@ static void UpdateGrabInput()
     // Not when the left palm is at the other handle of a tool held in the
     // right hand (the bolt cutters, often held up by the chest): that squeeze
     // takes the handle.
-    bool atToolHandle = !gunMode && rightKind == kItemOther && leftKind == kItemNone && LeftAtPumpNow();
+    // (Nor at a grenade's ring: held in front of the chest, the left hand at the ring is often at the lantern's place.)
+    bool atToolHandle = !gunMode && (rightKind == kItemOther || rightKind == kItemGrenade) && leftKind == kItemNone && LeftAtPumpNow();
     // Nor where the ammo pouch takes the squeeze: an empty left hand at it with the shotgun out or the revolver open
     // (seated, the chest's place and the pouch's top can overlap; the shells and bullets win there).
     bool atPouchForAmmo = gunMode && leftKind == kItemNone && g_leftAtLightHolster && (CameraShotgunHeld() || g_reloadKeyDown) &&
@@ -4848,10 +5301,6 @@ static void UpdateGrabInput()
         {
             g_handUse[hand] = kHandTin; // pulling the hands apart now takes the roll out (see below)
         }
-        else if (hand == 0 && rightKind == kItemGrenade && handsApart < 0.22f)
-        {
-            g_handUse[hand] = kHandPin;
-        }
         else if (hand == 1 && rightKind == kItemGrenade)
         {
             g_handUse[hand] = kHandGrenade;
@@ -4874,16 +5323,26 @@ static void UpdateGrabInput()
         {
             // ... and at the ammo pouch (the left hip) a shell is taken out, with
             // no button: the shotgun is loaded at any time, a shell at a time,
-            // at the loading port under it (Prop_Shotgun.hps).
-            g_handUse[hand] = kHandBullet;
-            Buzz(0, 0.04f, 0.5f);
-            static int logsLeft = 12;
-            if (logsLeft > 0)
+            // at the loading port under it (Prop_Shotgun.hps). None left: the
+            // refused tap, and the hand takes nothing (PouchKnownEmpty).
+            if (PouchKnownEmpty())
             {
-                --logsLeft;
-                char where[128];
-                PouchOffsetWords(where, sizeof(where));
-                Log("VR: left hand squeezed at the ammo pouch (left hip) with the shotgun -> carrying a shell%s.", where);
+                g_handUse[hand] = kHandNothing;
+                Buzz(0, 0.03f, 0.3f);
+                PouchEmptyNote("the shotgun");
+            }
+            else
+            {
+                g_handUse[hand] = kHandBullet;
+                Buzz(0, 0.04f, 0.5f);
+                static int logsLeft = 12;
+                if (logsLeft > 0)
+                {
+                    --logsLeft;
+                    char where[128];
+                    PouchOffsetWords(where, sizeof(where));
+                    Log("VR: left hand squeezed at the ammo pouch (left hip) with the shotgun -> carrying a shell%s.", where);
+                }
             }
         }
         else if (gunMode && hand == 0 && CameraShotgunHeld() && handsApart < 0.22f)
@@ -4893,21 +5352,24 @@ static void UpdateGrabInput()
             // closes the hand.)
             g_handUse[hand] = kHandNothing;
         }
-        else if (!gunMode && hand == 0 && rightKind == kItemOther && leftKind == kItemNone && LeftAtPumpNow())
+        else if (!gunMode && hand == 0 && (rightKind == kItemOther || rightKind == kItemGrenade) && leftKind == kItemNone && LeftAtPumpNow())
         {
             // A tool held with both hands (the bolt cutters): a left
             // squeeze at its other handle takes it (the body script says the
             // hand is there, cVR_LeftAtPump, as the shotgun's script does for
             // its fore-end), held until let go; the handles open and shut with
             // the hands (VRUpdateCutters in PlayerBodyHandler.hps). Told to the
-            // scripts as the left hand on the gun.
+            // scripts as the left hand on the gun. The same for a grenade's
+            // ring: the left index hooks through it and draws the pin
+            // (VRUpdateGrenadePin), grip or trigger alike.
             g_handUse[hand] = kHandOnGun;
-            Buzz(0, 0.03f, 0.4f);
-            static int logsLeft = 6;
+            if (rightKind != kItemGrenade) Buzz(0, 0.03f, 0.4f); // (the ring's own tick comes from the body script, with its pose)
+            static int logsLeft = 12;
             if (logsLeft > 0)
             {
                 --logsLeft;
-                Log("VR: left hand squeezed at the other handle of the tool in the right hand -> it holds that handle.");
+                Log("VR: left hand squeezed at %s in the right hand -> it holds that.",
+                    rightKind == kItemGrenade ? "the ring of the grenade" : "the other handle of the tool");
             }
         }
         else if (gunMode && hand == 0 && g_reloadKeyDown && leftKind != kItemNone)
@@ -4919,8 +5381,16 @@ static void UpdateGrabInput()
         else if (gunMode && hand == 0 && g_reloadKeyDown)
         {
             // The revolver is open: a squeeze at the ammo pouch, on the left
-            // hip, takes a bullet out.
-            if (g_leftAtLightHolster && !LeftTakesThingNotBullet())
+            // hip, takes a bullet out. (None left: the refused tap, and the
+            // hand takes nothing, so it does not hold the cylinder open as a
+            // hand carrying a bullet does.)
+            if (g_leftAtLightHolster && !LeftTakesThingNotBullet() && PouchKnownEmpty())
+            {
+                g_handUse[hand] = kHandNothing;
+                Buzz(0, 0.03f, 0.3f);
+                PouchEmptyNote("the revolver");
+            }
+            else if (g_leftAtLightHolster && !LeftTakesThingNotBullet())
             {
                 g_handUse[hand] = kHandBullet;
                 Buzz(0, 0.04f, 0.5f);
@@ -5193,28 +5663,16 @@ static void UpdateGrabInput()
         }
     }
 
-    // --- The grenade's pin: take hold next to the grenade with the left hand
-    // --- and pull the hands apart.
-    if (g_handUse[0] == kHandPin)
+    // --- The grenade's pin: the left index hooked through its ring (a squeeze
+    // --- there, grip or trigger: the tool's-part path above) draws it out, and
+    // --- the body script says when it is out (cVR_PinOut, VRUpdateGrenadePin in
+    // --- PlayerBodyHandler.hps): the grenade is live from then on.
+    if (InterlockedExchange(&g_pinOutTold, 0) != 0 && rightKind == kItemGrenade && !g_grenadeArmed)
     {
-        if (rightKind != kItemGrenade)
-        {
-            g_handUse[0] = kHandNothing;
-        }
-        else if (handsApart > 0.30f)
-        {
-            if (!g_grenadeArmed)
-            {
-                SendScriptCommand(8); // the script takes the pin off the grenade and plays its sound
-                Buzz(0, 0.10f, 1.0f);
-                Buzz(1, 0.05f, 0.5f);
-                grenadeArmedAt = NowMs();
-            }
-            g_grenadeArmed = true;
-            g_handUse[0] = kHandNothing;
-            HintUsed("pull_pin", NowMs());
-            Log("VR: grenade pin pulled. Throw it: hold the right grip, swing and let go.");
-        }
+        g_grenadeArmed = true;
+        grenadeArmedAt = NowMs();
+        HintUsed("pull_pin", NowMs());
+        Log("VR: grenade pin pulled. Throw it: hold the right grip, swing and let go.");
     }
 
     // An armed grenade is thrown only by holding the right grip and letting
@@ -5910,6 +6368,9 @@ static int MakeMark(const char* why, char* prefix, int prefixSize)
     Buzz(0, 0.08f, 0.6f);
     Buzz(1, 0.08f, 0.6f);
     Log("MARK %d (%s): the game's log has the same number.", marks, why);
+    if (g_jumpCount > 0)
+        Log("MARK %d: the room is %+.1f cm from the headset software's own, after %d tracking jump step(s) taken this session "
+            "(the recording's head and hands are in the moved room).", marks, g_roomShiftY * 100.0f, g_jumpCount);
     VrLogTimings();
     FrameTimingsAgain(); // (and every 10 seconds for the next minute)
     MotionFilePrefix(prefix, prefixSize, marks);
@@ -7245,8 +7706,9 @@ static void UpdateMoveInput(bool menuPointer)
             double now = NowMs();
             const char* what = nullptr;
             // (Not the shotgun: it goes behind the right shoulder.)
-            // (Not an armed grenade either, as the chest's item slot refuses it: a soft tap. It is thrown, or held.)
-            bool armedGrenade = CameraRightItemKind() == kItemGrenade && g_grenadeArmed;
+            // (Not an armed grenade either, as the chest's item slot refuses it: a soft tap. It is thrown, or held.
+            // Nor one whose pin the left hand is drawing.)
+            bool armedGrenade = CameraRightItemKind() == kItemGrenade && (g_grenadeArmed || LeftHoldsPin(kItemGrenade));
             if (gunMode && CameraShotgunHeld())                    { what = nullptr; }
             else if (armedGrenade)                                 { what = nullptr; Buzz(1, 0.03f, 0.3f); }
             else if (gunMode)                                      { g_virtualGunTapUntil = now + 120.0; g_virtualGunTapHip = false; what = "the gun"; }
@@ -7519,10 +7981,39 @@ static bool UpdateMenuPointer()
     // panel; otherwise the other one.
     int hand = g_pointerHit[g_menuHand] ? g_menuHand : 1 - g_menuHand;
 
-    // During a trigger click the pointer holds still (see UpdateGrabInput), and so does the drawn cursor.
-    if (NowMs() >= g_pointerFrozenUntil)
+    // During a trigger press the pointer holds still where it was pressed (see g_pointerPressHold), and so does the
+    // drawn cursor, until the hand's line has moved kMenuDragSlopRad from there: then it is a drag, and it follows.
+    bool holdStill = NowMs() < g_pointerFrozenUntil;
+    if (g_pointerPressHold)
+    {
+        if (!g_pointerPressKnown)
+        {
+            g_pointerPressU = g_pointerSentU;
+            g_pointerPressV = g_pointerSentV;
+            g_pointerPressKnown = true;
+        }
+        float movedAcross = (hitU[hand] - g_pointerPressU) * g_panelWidth;
+        float movedDown = (hitV[hand] - g_pointerPressV) * g_panelHeight;
+        float lineLength = g_pointerHitLength[hand] > 0.3f ? g_pointerHitLength[hand] : 0.3f;
+        g_pointerPressMoved = sqrtf(movedAcross * movedAcross + movedDown * movedDown) / lineLength;
+        if (g_pointerPressMoved > kMenuDragSlopRad)
+        {
+            g_pointerPressHold = false;
+            static int notes = 0;
+            if (notes < 30)
+            {
+                ++notes;
+                Log("VR: menu press: the hand moved %.1f degrees from where it pressed: a drag, the pointer follows.",
+                    g_pointerPressMoved * 57.2958f);
+            }
+        }
+        else holdStill = true;
+    }
+    if (!holdStill)
     {
         MoveGamePointer(hitU[hand], hitV[hand], lookMode, pointerX, pointerY);
+        g_pointerSentU = hitU[hand];
+        g_pointerSentV = hitV[hand];
         float sideways = (hitU[hand] - 0.5f) * g_panelWidth, up = (0.5f - hitV[hand]) * g_panelHeight;
         g_pointerSpot[0] = g_panelPosition[0] + across[0] * sideways;
         g_pointerSpot[1] = g_panelPosition[1] + up;
@@ -8997,7 +9488,7 @@ static bool HintAtBody(int hand, int carried, const HintInfo*& info, float room[
         {
             // The right chest's item slot (as UpdateGrabInput decides it).
             if (rightKind == kItemNone && !g_handDown[1] && (carried & kCarryChestItem) && CameraTouchKind(1) == kTouchNothing) info = HintFind("slot_take");
-            else if (rightKind != kItemNone && (carried & kCarryChestTakes) && !(rightKind == kItemGrenade && g_grenadeArmed) &&
+            else if (rightKind != kItemNone && (carried & kCarryChestTakes) && !(rightKind == kItemGrenade && (g_grenadeArmed || LeftHoldsPin(rightKind))) &&
                      !(rightKind == kItemHealth && g_bandagePhase == 1))
                 info = HintFind(g_throwHeld || (rightKind == kItemGrenade && g_handUse[1] == kHandGrenade) ? "slot_let_go" : "slot_put");
             for (int i = 0; i < 3; ++i) room[i] = g_chestSlotRoom[i];
@@ -9753,12 +10244,14 @@ void VrToggleBothEyes()
 //     <number> front <1 or 0: the game's window kept in front, as with a player in the headset>
 //     <number> set <a drawing switch for this run, "right_eye_shadows=0", "beast_away=1", or a setting for the
 //                   run: "move_vignette=", "hint_size=", "knockdown_view=", "seated=", "interaction_hints=";
-//                   or "grips=reload": BunkerVR_grips.txt read again>
+//                   or "grips=reload": BunkerVR_grips.txt read again; or "vsync=1": the monitor's sync switched on,
+//                   for KeepMonitorSyncOff's test>
 //     <number> timings <words for the log: the timing lines now and every 10 s for a minute>
 //     <number> sample <an engine mark> <eye: 0 any, 1 left, 2 right> <seconds: the sampling profiler>
 //     <number> startup (the start-up page, as an ordinary run brings it up)
 //     <number> card (the studio's card from the start, as an ordinary run has it)
 static void DedicationAgainForTest(); // (below, with the card)
+static double g_syncDiagnoseUntilMs = 0.0; // (a stand-in run's "set vsync=1": KeepMonitorSyncOff logs its readings until then)
 static void UpdateStandInCommands()
 {
     if (!g_standIn) return;
@@ -9856,6 +10349,25 @@ static void UpdateStandInCommands()
                 GripsDeskRevert(); // (BunkerVR_grips.txt read again on the next frame, as the hand poses tool's Revert does)
                 done = true;
             }
+            else if (strcmp(rest, "vsync=1") == 0)
+            {
+                // The monitor's sync switched on on the drawing thread, as the game's own V-Sync setter does
+                // (KeepMonitorSyncOff should switch it off again within a second). What the window library and
+                // the GL driver read straight after is logged, and KeepMonitorSyncOff logs its readings for 4 s.
+                HMODULE sdl = GetModuleHandleA("SDL2.dll");
+                typedef int (*SetSwapIntervalFunction)(int interval);
+                typedef int (*GetSwapIntervalFunction)();
+                typedef void* (*GetCurrentContextFunction)();
+                typedef int (WINAPI *GetSwapIntervalExt)(void);
+                SetSwapIntervalFunction setSwapInterval = sdl ? (SetSwapIntervalFunction)GetProcAddress(sdl, "SDL_GL_SetSwapInterval") : nullptr;
+                GetSwapIntervalFunction sdlGet = sdl ? (GetSwapIntervalFunction)GetProcAddress(sdl, "SDL_GL_GetSwapInterval") : nullptr;
+                GetCurrentContextFunction sdlContext = sdl ? (GetCurrentContextFunction)GetProcAddress(sdl, "SDL_GL_GetCurrentContext") : nullptr;
+                GetSwapIntervalExt wglGet = wglGetCurrentContext() ? (GetSwapIntervalExt)wglGetProcAddress("wglGetSwapIntervalEXT") : nullptr;
+                done = setSwapInterval && setSwapInterval(1) == 0;
+                Log("PRETEND HEADSET: after the swap interval 1: the window library reads %d, the GL driver %d (the current GL context %p, the window library's %p).",
+                    sdlGet ? sdlGet() : -99, wglGet ? wglGet() : -99, (void*)wglGetCurrentContext(), sdlContext ? sdlContext() : nullptr);
+                g_syncDiagnoseUntilMs = NowMs() + 4000.0;
+            }
             else done = SetDrawingSwitchForRun(rest);
             Log("PRETEND HEADSET: set %s: %s.", rest, done ? "done" : "not a switch that can be set this way");
         }
@@ -9867,6 +10379,18 @@ static void UpdateStandInCommands()
             double seconds = 0.0;
             if (sscanf_s(rest, "%63s %d %lf", mark, (unsigned)sizeof(mark), &eye, &seconds) == 3) SamplerArm(mark, eye, seconds);
             else Log("PRETEND HEADSET: sample needs a mark, an eye and seconds: \"%s\".", rest);
+        }
+        else if (strcmp(word, "dynres") == 0)
+        {
+            // The dynamic resolution's step held (0 to 3: 100%, 93%, 87%, 81%), or -1 to let it choose again.
+            ResolutionDynamicForce(atoi(rest));
+        }
+        else if (strcmp(word, "windowshot") == 0)
+        {
+            // The window's picture as the monitor shows it, saved at the end of the next frame
+            // (CaptureWindowRequest): "<name>_window.bmp" next to the game's exe.
+            CaptureWindowRequest(rest);
+            Log("PRETEND HEADSET: the window's picture asked for: %s_window.bmp.", rest[0] ? rest : "BunkerVR_window");
         }
         else if (strcmp(word, "timings") == 0)
         {
@@ -11380,6 +11904,7 @@ static bool FinishSetup(const char* runtimeName, XrVersion runtimeVersion)
     spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     if (!Check(xrCreateReferenceSpace(g_session, &spaceInfo, &g_floorSpace), "Creating the room reference point"))
         return false;
+    ResetJumpWatch();
 
     spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     if (!Check(xrCreateReferenceSpace(g_session, &spaceInfo, &g_headSpace), "Creating the head reference point"))
@@ -11443,6 +11968,48 @@ static void SetMonitorSync(bool on)
         Log("MONITOR: the game's window is on a PC screen of %lu x %lu at %lu Hz%s (%d screen%s in all); the window library's swap interval is now %d.",
             mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency, (monitorInfo.dwFlags & MONITORINFOF_PRIMARY) ? ", the main one" : "",
             GetSystemMetrics(SM_CMONITORS), GetSystemMetrics(SM_CMONITORS) == 1 ? "" : "s", getSwapInterval ? getSwapInterval() : -1);
+}
+
+// While the headset is on, monitor sync is kept off: the game's own V-Sync setter (iLowLevelGraphics::SetVsyncMode,
+// which the engine's settings apply calls with the saved V-Sync setting, on for most players) sets the swap
+// interval again. Checked once a second on the thread that draws, from the GL driver itself
+// (wglGetSwapIntervalEXT of the current context; the window library answers 0 whenever it has no context of its
+// own to ask).
+static void KeepMonitorSyncOff()
+{
+    static double nextCheckMs = 0.0;
+    static int notesLeft = 5;
+    static bool firstSaid = false;
+    typedef int (WINAPI *GetSwapIntervalExt)(void);
+    typedef BOOL (WINAPI *SetSwapIntervalExt)(int interval);
+    static GetSwapIntervalExt getSwapInterval = nullptr;
+    static SetSwapIntervalExt setSwapInterval = nullptr;
+    double now = NowMs();
+    if (now < nextCheckMs) return;
+    nextCheckMs = now + 1000.0;
+    if (wglGetCurrentContext() == nullptr) return;
+    if (!getSwapInterval) getSwapInterval = (GetSwapIntervalExt)wglGetProcAddress("wglGetSwapIntervalEXT");
+    if (!setSwapInterval) setSwapInterval = (SetSwapIntervalExt)wglGetProcAddress("wglSwapIntervalEXT");
+    if (!getSwapInterval) return;
+    int interval = getSwapInterval();
+    if (!firstSaid)
+    {
+        firstSaid = true;
+        Log("VR: monitor sync is checked once a second while the headset is on; the GL driver's swap interval is %d.", interval);
+    }
+    if (now < g_syncDiagnoseUntilMs)
+        Log("VR: monitor sync check: the GL driver's swap interval %d (the current GL context %p).", interval, (void*)wglGetCurrentContext());
+    if (interval == 0) return;
+    if (notesLeft > 0)
+    {
+        --notesLeft;
+        Log("VR: the game set monitor sync (vsync) again (the GL driver's swap interval %d): switched off again.", interval);
+        SetMonitorSync(false); // (logs the window library's answer)
+        if (getSwapInterval() != 0 && setSwapInterval) setSwapInterval(0);
+        Log("VR: the GL driver's swap interval is now %d.", getSwapInterval());
+        return;
+    }
+    if (setSwapInterval) setSwapInterval(0);
 }
 
 // Logs which of the mod's controls the headset software gives no button for,
@@ -11536,6 +12103,7 @@ static void HandleEvents()
                 if (Check(xrBeginSession(g_session, &beginInfo), "Starting the headset session"))
                 {
                     g_sessionRunning = true;
+                    JumpWatchRoomMoved(); // (a headset put on again is found afresh: no tracking jump judged for a second)
                     if (g_lostSinceMs >= 0.0)
                     {
                         // Connected again after a loss (LoseVr): the room the head is measured in is the new
@@ -11592,6 +12160,7 @@ static void HandleEvents()
                 Log("VR: the headset's own \"Reset view\" was used: the view is re-centred to match.");
                 RecenterBlackNow();
                 MeasureRoomMoved();
+                JumpWatchRoomMoved();
             }
         }
         else if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
@@ -11654,7 +12223,9 @@ static bool EnsureSwapchains(int width, int height)
     bool exist = g_swapchains[0] != XR_NULL_HANDLE && g_swapchains[1] != XR_NULL_HANDLE;
     if (exist && width == g_swapchainWidth && height == g_swapchainHeight) return true;
 
-    if (exist) Log("VR: the game window changed size; recreating the headset pictures.");
+    if (exist)
+        Log("VR: the eyes' pictures changed size (%d x %d, were %d x %d); recreating the headset pictures.", width, height,
+            g_swapchainWidth, g_swapchainHeight);
     DestroySwapchains();
 
     int64_t chosen = ChooseSwapchainFormat();
@@ -11775,10 +12346,14 @@ static void CopyGamePicture(const int source[4], GLuint targetFramebuffer, int w
 // convert colours when drawing straight into the headset's standard-colour
 // (sRGB) pictures even with that conversion switched off, and two eyes
 // copied in different ways then differ in brightness.
-static bool CopyGameImageToHeadset(int eye, const int source[4])
+static bool CopyGameImageToHeadset(int eye, const int source[4], int usedWidth, int usedHeight, int usedFromBottom)
 {
     if (!EnsureEyeKeep()) return false;
-    CopyGamePicture(source, g_eyeKeepFramebuffer[eye], g_eyeKeepWidth, g_eyeKeepHeight);
+    // (Into the part the eye fills, from the corner: all of it unless the
+    // world was drawn smaller, see the cut-out's size.)
+    int width = usedWidth > 0 && usedWidth <= g_eyeKeepWidth ? usedWidth : g_eyeKeepWidth;
+    int height = usedHeight > 0 && usedHeight <= g_eyeKeepHeight ? usedHeight : g_eyeKeepHeight;
+    CopyGamePicture(source, g_eyeKeepFramebuffer[eye], width, height);
     if (g_panelsInEyes)
     {
         g_eyeKeepSerial[eye] = g_frameSerialAtBegin;
@@ -11793,16 +12368,19 @@ static bool CopyGameImageToHeadset(int eye, const int source[4])
     waitInfo.timeout = XR_INFINITE_DURATION;
     bool ready = Check(XrWaitSwapchainImageGl(g_swapchains[eye], &waitInfo), "Waiting for the headset picture");
 
+    // (The part it fills only, pixel for pixel, at its place in the middle; the headset is told that part.)
+    int up = usedFromBottom > 0 && usedFromBottom + height <= g_swapchainHeight ? usedFromBottom : 0;
     if (ready && index < g_swapchainImageCounts[eye])
-        GlCopyToTexture(g_eyeKeepFramebuffer[eye], 0, 0, g_eyeKeepWidth, g_eyeKeepHeight, g_swapchainImages[eye][index].image,
-                        g_swapchainWidth, g_swapchainHeight);
+        GlCopyToTextureAt(g_eyeKeepFramebuffer[eye], 0, 0, width, height, g_swapchainImages[eye][index].image, 0, up, width, up + height);
 
     return Check(XrReleaseSwapchainImageGl(g_swapchains[eye], nullptr), "Handing the headset picture back") && ready;
 }
 
 // Keeps the left eye's cut-out in a picture of the mod's own until the right
-// eye's picture has been drawn too.
-static bool HoldLeftPicture(const int source[4], const XrFovf& covered)
+// eye's picture has been drawn too (in the part it fills: see
+// CopyGameImageToHeadset).
+static int g_holdUsedWidth = 0, g_holdUsedHeight = 0, g_holdUsedFromBottom = 0;
+static bool HoldLeftPicture(const int source[4], const XrFovf& covered, int usedWidth, int usedHeight, int usedFromBottom)
 {
     if (g_holdTexture == 0 || g_holdWidth != g_swapchainWidth || g_holdHeight != g_swapchainHeight)
     {
@@ -11813,7 +12391,11 @@ static bool HoldLeftPicture(const int source[4], const XrFovf& covered)
         g_holdHeight = g_swapchainHeight;
     }
 
-    CopyGamePicture(source, g_holdFramebuffer, g_holdWidth, g_holdHeight);
+    bool part = usedWidth > 0 && usedHeight > 0 && usedWidth <= g_holdWidth && usedHeight <= g_holdHeight;
+    g_holdUsedWidth = part ? usedWidth : 0;
+    g_holdUsedHeight = part ? usedHeight : 0;
+    g_holdUsedFromBottom = part ? usedFromBottom : 0;
+    CopyGamePicture(source, g_holdFramebuffer, part ? usedWidth : g_holdWidth, part ? usedHeight : g_holdHeight);
     g_holdValid = true;
     g_holdPose = g_frameEyePose;
     g_holdFov = covered;
@@ -11843,9 +12425,12 @@ static bool SendHeldLeftPicture()
         waitInfo.timeout = XR_INFINITE_DURATION;
         bool ready = Check(XrWaitSwapchainImageGl(g_swapchains[0], &waitInfo), "Waiting for the headset picture");
 
+        // (The part it fills only, pixel for pixel: see HoldLeftPicture.)
+        int width = g_holdUsedWidth > 0 ? g_holdUsedWidth : g_holdWidth;
+        int height = g_holdUsedHeight > 0 ? g_holdUsedHeight : g_holdHeight;
+        int up = g_holdUsedFromBottom > 0 && g_holdUsedFromBottom + height <= g_swapchainHeight ? g_holdUsedFromBottom : 0;
         if (ready && index < g_swapchainImageCounts[0])
-            GlCopyToTexture(g_holdFramebuffer, 0, 0, g_holdWidth, g_holdHeight,
-                            g_swapchainImages[0][index].image, g_swapchainWidth, g_swapchainHeight);
+            GlCopyToTextureAt(g_holdFramebuffer, 0, 0, width, height, g_swapchainImages[0][index].image, 0, up, width, up + height);
 
         if (!Check(XrReleaseSwapchainImageGl(g_swapchains[0], nullptr), "Handing the headset picture back") || !ready)
             return false;
@@ -11854,26 +12439,10 @@ static bool SendHeldLeftPicture()
     g_eyes[0].hasPicture = true;
     g_eyes[0].pose = g_holdPose;
     g_eyes[0].fov = g_holdFov;
+    g_eyes[0].usedWidth = g_panelsInEyes ? 0 : g_holdUsedWidth;
+    g_eyes[0].usedHeight = g_panelsInEyes ? 0 : g_holdUsedHeight;
+    g_eyes[0].usedFromBottom = g_panelsInEyes ? 0 : g_holdUsedFromBottom;
     return true;
-}
-
-// The game's inventory book (inventory_background.dds, drawn across the whole
-// interface picture) is solid from 34% of the picture's width to its right
-// edge: its middle is 17% of the width right of the picture's. Its left part
-// shows the flat game's raised hand, and is made see-through in VR.
-static const float kInventoryBookMiddle = 0.17f;
-// A point of the interface's picture to be put in front instead (shares of it across and down), as the scripts last
-// reported it (cVR_PanelFocus, SketchbookUIHandler.hps): a photo opened in the inventory is drawn left of the book's
-// middle, and would otherwise sit some 40% of the panel's width off to the left. Stale after 0.25 s.
-static float g_panelFocusX = 0.5f;
-static double g_panelFocusMs = -100000.0;
-
-void VrSetPanelFocus(float across, float down)
-{
-    (void)down; // (the photo stands near enough the middle up and down: only across is used)
-    if (!isfinite(across)) return; // (a script's number that is no number)
-    g_panelFocusX = across < 0.0f ? 0.0f : (across > 1.0f ? 1.0f : across);
-    g_panelFocusMs = NowMs();
 }
 
 // The cutscene screen: this wide, this far away (meters). The words the game
@@ -11888,18 +12457,15 @@ static const double kScreenAwayMs = 1500.0;
 
 // Decides where the interface panel floats. It stays put in the room; when it
 // ends up well off to one side (the player turned or walked away), it glides
-// back in front. It never moves while a hand is pointing at it. `sideways`:
-// the panel's middle is put that far to the right of straight ahead (meters;
-// negative: to the left), so that some other part of it is in front.
-static void UpdatePanelPlacement(float distance, bool pointerOnPanel, float sideways)
+// back in front. It never moves while a hand is pointing at it.
+static void UpdatePanelPlacement(float distance, bool pointerOnPanel)
 {
     const XrQuaternionf& h = g_frameHeadPose.orientation;
     const XrVector3f& p = g_frameHeadPose.position;
 
     // Which way the head faces, left/right only.
     float headYaw = atan2f(2 * (h.x * h.z + h.w * h.y), 1 - 2 * (h.x * h.x + h.y * h.y));
-    float target[3] = { p.x - sinf(headYaw) * distance + cosf(headYaw) * sideways, p.y,
-                        p.z - cosf(headYaw) * distance - sinf(headYaw) * sideways };
+    float target[3] = { p.x - sinf(headYaw) * distance, p.y, p.z - cosf(headYaw) * distance };
 
     bool appeared = !g_panelPlaced || g_panelSnapRequested || g_frameSerialAtBegin - g_panelLastShownSerial > 45;
     g_panelLastShownSerial = g_frameSerialAtBegin;
@@ -11916,14 +12482,13 @@ static void UpdatePanelPlacement(float distance, bool pointerOnPanel, float side
     }
 
     // How far off to the side, how much nearer or further, how much higher or
-    // lower is it? (Than where it is wanted: off to the side by `sideways`.)
+    // lower is it? (Than where it is wanted.)
     float dx = g_panelPosition[0] - p.x, dz = g_panelPosition[2] - p.z;
     float flatDistance = sqrtf(dx * dx + dz * dz);
     float angle = atan2f(-dx, -dz) - atan2f(-(target[0] - p.x), -(target[2] - p.z));
     while (angle > 3.14159265f) angle -= 6.28318531f;
     while (angle < -3.14159265f) angle += 6.28318531f;
     float height = g_panelPosition[1] - p.y;
-    distance = sqrtf(distance * distance + sideways * sideways); // (the wanted place's own distance)
 
     if (!pointerOnPanel &&
         (fabsf(angle) > 0.61f || fabsf(flatDistance - distance) > 0.45f || fabsf(height) > 0.40f))
@@ -12165,9 +12730,8 @@ static bool PanelAtBoxAppears()
 
 // The panel standing at the storage box: put there as it is shown (or on a
 // snap request), facing the head; then held still, as the box does not move.
-// `distance` and `height` (real meters) from the head; `sideways` as in
-// UpdatePanelPlacement.
-static void PlacePanelAtBox(float angle, float distance, float height, float sideways)
+// `distance` and `height` (real meters) from the head.
+static void PlacePanelAtBox(float angle, float distance, float height)
 {
     bool appeared = PanelAtBoxAppears();
     g_panelLastShownSerial = g_frameSerialAtBegin;
@@ -12177,9 +12741,9 @@ static void PlacePanelAtBox(float angle, float distance, float height, float sid
     const XrVector3f& p = g_frameHeadPose.position;
     float headYaw = atan2f(2 * (h.x * h.z + h.w * h.y), 1 - 2 * (h.x * h.x + h.y * h.y));
     float yaw = headYaw + angle;
-    g_panelPosition[0] = p.x - sinf(yaw) * distance + cosf(yaw) * sideways;
+    g_panelPosition[0] = p.x - sinf(yaw) * distance;
     g_panelPosition[1] = p.y + height;
-    g_panelPosition[2] = p.z - cosf(yaw) * distance - sinf(yaw) * sideways;
+    g_panelPosition[2] = p.z - cosf(yaw) * distance;
     g_panelYaw = yaw;
     g_panelPlaced = true;
     g_panelSnapRequested = false;
@@ -13309,10 +13873,13 @@ static void ComposeMonitorPicture(bool newLeftEyePicture, bool haveGui, GLuint g
         g_monitorHeight = height;
     }
 
-    // Keep a copy of each new left-eye picture (the window currently holds it).
-    if (newLeftEyePicture)
+    // Keep a copy of each new left-eye picture (the game's picture currently
+    // holds it), stretched over the window's size: the picture covers the same
+    // view whatever its own size and shape (see GamePictureSize).
+    int pictureWidth = 0, pictureHeight = 0;
+    if (newLeftEyePicture && GamePictureSize(pictureWidth, pictureHeight))
     {
-        const int whole[4] = { 0, 0, width, height };
+        const int whole[4] = { 0, 0, pictureWidth, pictureHeight };
         CopyGamePicture(whole, g_monitorFramebuffer, width, height);
         g_monitorHasPicture = true;
     }
@@ -14020,10 +14587,15 @@ static void EndFrameWork()
         DrawHands(1.0f, 1.0f, 0, 0, false);
     }
 
-    // (The game's picture's own size: the window's, unless the game's
-    // "Resolution scale" makes it smaller. See GlGetPictureSize.)
+    // (The world drawn smaller sits at the top of the engine's picture: into a
+    // picture's corner first, for everything below. See BringDrawnPartToCorner.)
+    if (GlLoadFunctions()) BringDrawnPartToCorner();
+
+    // (The game's picture's own size: the drawn part of the engine's own
+    // picture when the eye is taken from it, else the window's, unless the
+    // game's "Resolution scale" makes it smaller. See GamePictureSize.)
     if (worldDrawn && !theatre && g_frameShouldShow && g_framePoseValid && CameraGetFieldOfView(tanHalfWidth, tanHalfHeight) &&
-        GlLoadFunctions() && GlGetPictureSize(g_gamePicture, width, height))
+        GlLoadFunctions() && GamePictureSize(width, height))
     {
         // Add the hands to the picture before it is sent anywhere.
         {
@@ -14061,14 +14633,67 @@ static void EndFrameWork()
             covered.angleDown = atanf((float)source[1] / height * 2 * tanHalfHeight - tanHalfHeight);
             covered.angleUp = atanf((float)source[3] / height * 2 * tanHalfHeight - tanHalfHeight);
 
-            // Both eyes use pictures of the same size: the size of the left eye's cut-out.
-            static int cutWidth = 0, cutHeight = 0, cutForWidth = 0, cutForHeight = 0;
-            if (cutWidth == 0 || cutForWidth != width || cutForHeight != height)
+            // Both eyes use pictures of the same size: the size of the left eye's
+            // cut-out from the whole of the game's picture. (With the dynamic
+            // resolution the world is drawn in a smaller part of it: that
+            // part's cut-out goes into the corner of the headset's picture,
+            // pixel for pixel, and the headset is told the part it fills, so
+            // its pictures are never made again for a step.)
+            // (While the game's picture is made at the headset's size, a picture
+            // taken from the window for a moment, because the game's own could
+            // not be read, keeps the size the eyes have: the headset's pictures
+            // are not made again for it, and back.)
+            int fullWidth = width, fullHeight = height;
+            if (g_gamePictureIsBackBuffer && g_gamePictureFullWidth >= width && g_gamePictureFullHeight >= height)
             {
-                cutWidth = source[2] - source[0];
-                cutHeight = source[3] - source[1];
-                cutForWidth = width;
-                cutForHeight = height;
+                fullWidth = g_gamePictureFullWidth;
+                fullHeight = g_gamePictureFullHeight;
+            }
+            static int cutWidth = 0, cutHeight = 0, cutForWidth = 0, cutForHeight = 0;
+            int givenWidth = 0, givenHeight = 0;
+            bool fromWindowForAMoment = !g_gamePictureIsBackBuffer && cutWidth != 0 && ResolutionGiven(givenWidth, givenHeight);
+            if (!fromWindowForAMoment && (cutWidth == 0 || cutForWidth != fullWidth || cutForHeight != fullHeight))
+            {
+                // (The same edges in the whole picture's pixels.)
+                int left = (int)floorf((wanted[0] + tanHalfWidth) / (2 * tanHalfWidth) * fullWidth + 0.5f);
+                int bottom = (int)floorf((wanted[1] + tanHalfHeight) / (2 * tanHalfHeight) * fullHeight + 0.5f);
+                int right = (int)floorf((wanted[2] + tanHalfWidth) / (2 * tanHalfWidth) * fullWidth + 0.5f);
+                int top = (int)floorf((wanted[3] + tanHalfHeight) / (2 * tanHalfHeight) * fullHeight + 0.5f);
+                if (left < 0) left = 0;
+                if (bottom < 0) bottom = 0;
+                if (right > fullWidth) right = fullWidth;
+                if (top > fullHeight) top = fullHeight;
+                cutWidth = right - left;
+                cutHeight = top - bottom;
+                cutForWidth = fullWidth;
+                cutForHeight = fullHeight;
+            }
+            // The part of the headset's picture this eye fills: its own cut-out
+            // (the whole picture unless the world was drawn smaller), or all of
+            // it when stretched (a picture from the window for a moment, or on
+            // SteamVR, where the panels are drawn into the whole eye).
+            int usedWidth = source[2] - source[0], usedHeight = source[3] - source[1];
+            if (fromWindowForAMoment || g_panelsInEyes || usedWidth > cutWidth || usedHeight > cutHeight)
+            {
+                usedWidth = 0; // (0: the whole of it)
+                usedHeight = 0;
+            }
+            // That part sits in the middle of the headset's picture up and down,
+            // not at its corner: the headset software counts the part's rows
+            // from the bottom (OpenGL's way) or from the top (other graphics'),
+            // and a part in the middle is the same part either way. So the rows
+            // left over above and below are made even, one row of the cut-out
+            // left off if need be.
+            int usedFromBottom = 0;
+            if (usedWidth > 0 && usedHeight > 0 && usedHeight < cutHeight)
+            {
+                if ((cutHeight - usedHeight) % 2 != 0)
+                {
+                    --source[3];
+                    --usedHeight;
+                    covered.angleUp = atanf((float)source[3] / height * 2 * tanHalfHeight - tanHalfHeight);
+                }
+                usedFromBottom = (cutHeight - usedHeight) / 2;
             }
 
             // The eyes are drawn on alternate frames but shown as a pair: the
@@ -14085,16 +14710,19 @@ static void EndFrameWork()
             {
                 if (g_frameEye == 0)
                 {
-                    stored = HoldLeftPicture(source, covered);
+                    stored = HoldLeftPicture(source, covered, usedWidth, usedHeight, usedFromBottom);
                     if (stored) ++g_statLeftPictures;
                     leftHeld = stored;
                 }
-                else if (CopyGameImageToHeadset(1, source) && ++g_statRightPictures)
+                else if (CopyGameImageToHeadset(1, source, usedWidth, usedHeight, usedFromBottom) && ++g_statRightPictures)
                 {
                     stored = true;
                     g_eyes[1].hasPicture = true;
                     g_eyes[1].pose = g_frameEyePose;
                     g_eyes[1].fov = covered;
+                    g_eyes[1].usedWidth = usedWidth;
+                    g_eyes[1].usedHeight = usedHeight;
+                    g_eyes[1].usedFromBottom = usedFromBottom;
                     SendHeldLeftPicture();
                 }
             }
@@ -14103,7 +14731,15 @@ static void EndFrameWork()
             {
                 eyePictureCopied = true;
 
+                // (Both eyes' first pictures, and again whenever the game's picture changes size.)
                 static int logsLeft = 2;
+                static int loggedWidth = 0, loggedHeight = 0;
+                if (width != loggedWidth || height != loggedHeight)
+                {
+                    loggedWidth = width;
+                    loggedHeight = height;
+                    logsLeft = 2;
+                }
                 if (logsLeft > 0)
                 {
                     --logsLeft;
@@ -14122,7 +14758,7 @@ static void EndFrameWork()
     // Testing aid: save pictures / measure timing if a capture was requested. It is given the eye's own
     // picture: with both eyes drawn in one game frame, the window holds only the desktop's picture, so both
     // saved eyes would be the same. The second picture of a game frame is the right eye's.
-    if (g_framePoseValid && GlLoadFunctions() && GlGetPictureSize(g_gamePicture, width, height))
+    if (g_framePoseValid && GlLoadFunctions() && GamePictureSize(width, height))
         CaptureOnFrameEnd(g_secondOfPair ? 1 : g_frameEye, g_frameSerialAtBegin, width, height, g_gamePicture);
 
     // The window's shape, for cutscenes shown on the screen.
@@ -14233,8 +14869,15 @@ static void EndFrameWork()
             eyeViews[i].subImage.swapchain = g_swapchains[i];
             eyeViews[i].subImage.imageRect.offset.x = 0;
             eyeViews[i].subImage.imageRect.offset.y = 0;
-            eyeViews[i].subImage.imageRect.extent.width = g_swapchainWidth;
-            eyeViews[i].subImage.imageRect.extent.height = g_swapchainHeight;
+            // (The part of the picture the eye fills: all of it unless the world
+            // was drawn smaller, the dynamic resolution.)
+            bool part = eye.usedWidth > 0 && eye.usedHeight > 0 && eye.usedWidth <= g_swapchainWidth &&
+                        eye.usedHeight <= g_swapchainHeight;
+            eyeViews[i].subImage.imageRect.extent.width = part ? eye.usedWidth : g_swapchainWidth;
+            eyeViews[i].subImage.imageRect.extent.height = part ? eye.usedHeight : g_swapchainHeight;
+            // (In the middle up and down: the same rows whichever way the headset software counts them.)
+            if (part && eye.usedFromBottom > 0 && eye.usedFromBottom + eye.usedHeight <= g_swapchainHeight)
+                eyeViews[i].subImage.imageRect.offset.y = eye.usedFromBottom;
             eyeViews[i].subImage.imageArrayIndex = 0;
         }
         layer.space = g_floorSpace;
@@ -14352,9 +14995,9 @@ static void EndFrameWork()
             g_panelHeight = sceneOnPanel ? g_panelWidth * (float)g_screenPicture.height / (float)g_screenPicture.width
                                          : g_panelWidth * (float)g_guiSwapchainHeight / (float)g_guiSwapchainWidth;
             float panelDistance = onScreen ? kScreenDistance : settings.hudDistance;
-            // The inventory open: the book's middle in front, not the picture's
-            // (the picture's left part is see-through, so the book would sit
-            // off to the right). Put there at once as it opens and closes.
+            // The inventory open or shut: the panel put in front at once. (In the
+            // headset the scripts draw the book in the picture's middle, and an
+            // opened photo over it: SketchbookUIHandler.hps gfVRBookMiddle.)
             bool bookShown = !theatre && CameraInventoryOpen();
             static bool wasBookShown = false;
             if (bookShown != wasBookShown)
@@ -14366,7 +15009,7 @@ static void EndFrameWork()
                 {
                     --logsLeft;
                     Log("VR: the inventory %s: the panel %s.", bookShown ? "is open" : "is shut",
-                        bookShown ? "is put with the book's middle in front" : "is put with its own middle in front again");
+                        bookShown ? "is put in front" : "is put in front again");
                 }
             }
             // The storage box's book at the box (see VrSetStorageBoxAt):
@@ -14397,30 +15040,10 @@ static void EndFrameWork()
                 g_panelWidth = boxWidth;
                 g_panelHeight = g_panelWidth * (float)g_guiSwapchainHeight / (float)g_guiSwapchainWidth;
             }
-            float panelSideways = bookShown ? -kInventoryBookMiddle * g_panelWidth : 0.0f;
-            // (An opened photo's middle in front instead, while the scripts say so; the panel glides there and back,
-            // as it follows the look, rather than jumping.)
-            {
-                bool focused = bookShown && NowMs() - g_panelFocusMs < 250.0;
-                if (focused) panelSideways = -(g_panelFocusX - 0.5f) * g_panelWidth;
-                static bool wasFocused = false;
-                if (focused != wasFocused)
-                {
-                    wasFocused = focused;
-                    if (g_panelPlaced && !onScreen) g_panelMoving = true;
-                    static int logsLeft = 20;
-                    if (logsLeft > 0)
-                    {
-                        --logsLeft;
-                        if (focused) Log("VR: a photo is open in the inventory: the panel glides to put its middle in front (%.0f%% across).", g_panelFocusX * 100.0f);
-                        else Log("VR: the photo is shut: the panel glides back to the book's middle.");
-                    }
-                }
-            }
             if (onScreen) UpdateScreenPlacement(panelDistance);
             else if (menuRoom) PlaceMenuInRoom(panelDistance);
-            else if (atBox) PlacePanelAtBox(g_storageAngle, boxDistance, boxHeight, panelSideways);
-            else if (!inPieces) UpdatePanelPlacement(panelDistance, g_pointerActive, panelSideways);
+            else if (atBox) PlacePanelAtBox(g_storageAngle, boxDistance, boxHeight);
+            else if (!inPieces) UpdatePanelPlacement(panelDistance, g_pointerActive);
             // The panel's own pictures brought up to date now that it is shown (see above):
             // from this frame's interface, or, when the game drew none this frame, the last one
             // captured (its picture keeps it until the next capture starts).
@@ -14635,6 +15258,12 @@ static void EndFrameWork()
     {
         SendPartTimer timer(kSendPartMonitor);
         ComposeMonitorPicture(eyePictureCopied && g_frameEye == 0, haveGui, windowGuiTexture);
+    }
+
+    // Testing aid: the window's picture as the monitor shows it, if asked for.
+    {
+        int windowWidth = 0, windowHeight = 0;
+        if (GlLoadFunctions() && GlGetWindowSize(windowWidth, windowHeight)) CaptureWindowOnFrameEnd(windowWidth, windowHeight);
     }
 }
 
@@ -15188,8 +15817,8 @@ static bool GameScriptsAreTheMods()
 static DWORD WINAPI ScriptsNotTheModsMessage(LPVOID)
 {
     MessageBoxW(nullptr,
-                L"The game's own files have been put back, by a Steam update or by Steam's \"Verify integrity of game "
-                L"files\", so BunkerVR can't run and the game starts without VR.\n\n"
+                L"The game's own files have been put back, by an update of the game or by verifying its files (in "
+                L"Steam, the Epic Games Launcher or GOG Galaxy), so BunkerVR can't run and the game starts without VR.\n\n"
                 L"Run BunkerVR Setup again, then start the game. If Setup says the game was updated, BunkerVR needs an "
                 L"update too.\n\nTo play without VR, uninstall BunkerVR in Windows' Installed apps.",
                 L"BunkerVR", MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
@@ -15617,9 +16246,12 @@ static void BeginFrameWork()
     }
     g_secondOfPair = false;
     g_gamePicture = 0; // a new headset frame: pictures come from the window unless stereo in one frame says otherwise
+    g_gamePictureIsBackBuffer = false;
+    g_pairFromBackBuffer = false;
 
     HandleEvents();
     if (g_state != VrState::Ready || !g_sessionRunning) return;
+    KeepMonitorSyncOff();
 
     // Waits until the headset wants the next frame. While VR is running this
     // is what sets the game's speed (90 frames per second on a Rift).
@@ -15641,6 +16273,7 @@ static void BeginFrameWork()
         double nowMs = NowMs();
         g_statPeriodMs = (double)frameState.predictedDisplayPeriod / 1000000.0;
         g_displayPeriodMs = g_statPeriodMs;
+        if (g_statPeriodMs > 1.0 && (g_nativePeriodMs == 0.0 || g_statPeriodMs < g_nativePeriodMs)) g_nativePeriodMs = g_statPeriodMs;
         if (g_statLastFrameMs != 0)
         {
             double gap = nowMs - g_statLastFrameMs;
@@ -15700,6 +16333,7 @@ static void BeginFrameWork()
     // Where will the head and each eye be when this frame is shown?
     XrSpaceLocation head = { XR_TYPE_SPACE_LOCATION };
     XrResult located = xrLocateSpace(g_headSpace, g_floorSpace, frameState.predictedDisplayTime, &head);
+    if (XR_SUCCEEDED(located)) WatchTrackingJump(head, frameState.predictedDisplayTime); // (may move the room: before anything else is located in it)
     bool headValid = XR_SUCCEEDED(located) &&
                      (head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
                      (head.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
@@ -15752,6 +16386,8 @@ static void BeginFrameWork()
         }
         if (tanAcross > 0.1f && tanUpDown > 0.1f)
             CameraSetFieldOfViewOverride(2.0f * atanf(tanUpDown), tanAcross / tanUpDown);
+        // And the engine's picture made at the size the headset needs for it.
+        UpdateWantedPictureSize(eyes);
     }
     else
     {
@@ -15806,7 +16442,11 @@ static void RunProtected(void (*work)(), const char* stage, bool isBegin)
 
     work();
 
-    if (g_state == VrState::Failed) CameraSetFieldOfViewOverride(0, 0);
+    if (g_state == VrState::Failed)
+    {
+        CameraSetFieldOfViewOverride(0, 0);
+        ResolutionSetWanted(0, 0); // the game's own picture size at its next settings apply
+    }
 
     if (wglGetCurrentContext() != gameContext || wglGetCurrentDC() != gameDC)
     {
@@ -15924,8 +16564,11 @@ bool VrStereoCanStart()
 bool VrStereoMidFrame()
 {
     // Where the engine has its finished picture right now: the target it is
-    // aimed at as it comes out of drawing the viewport.
-    g_gamePicture = GlLoadFunctions() ? GlGetDrawFramebuffer() : 0;
+    // aimed at as it comes out of drawing the viewport (or its own picture
+    // before that, at the headset's resolution: VrNoteWorldPicture).
+    g_midFrameDrawTarget = GlLoadFunctions() ? GlGetDrawFramebuffer() : 0;
+    TakeGamePictureFrom(g_midFrameDrawTarget);
+    g_pairFromBackBuffer = g_gamePictureIsBackBuffer;
     static GLuint loggedTarget = 0xFFFFFFFF;
     if (g_gamePicture != loggedTarget)
     {
@@ -15944,7 +16587,46 @@ bool VrStereoMidFrame()
     if (!ok)
     {
         g_gamePicture = 0; // this frame is finished the usual way, from the window
+        g_gamePictureIsBackBuffer = false;
+        g_pairFromBackBuffer = false;
         g_midFailedSerial = g_frameSerialAtBegin; // (for the log: see EndFrameWork)
     }
     return ok;
+}
+
+double VrHeadsetFrameMs()
+{
+    if (g_state != VrState::Ready || !g_sessionRunning) return 0.0;
+    return g_nativePeriodMs;
+}
+
+unsigned long long VrLateFramesSoFar()
+{
+    return g_lateFramesSoFar;
+}
+
+unsigned long long VrProcessorOverSoFar()
+{
+    return g_processorOverSoFar;
+}
+
+void VrNoteWorldPicture(void* scene, void* viewport, bool only)
+{
+    FindBackBufferPicture(scene, viewport);
+
+    // The world drawn once this frame (not both eyes in it: loading, a
+    // cutscene, the eyes taking turns): its picture is taken from the back
+    // buffer when the frame is over as well, so that the eyes' pictures keep
+    // one size (if it cannot be, from the window, as before).
+    if (only)
+    {
+        if (g_backBufferPicture != 0) TakeGamePictureFrom(0);
+        return;
+    }
+
+    // The right eye's world, drawn after the left eye's picture was taken from
+    // the back buffer (stereo in one frame): its picture is taken from the
+    // back buffer too when the game's frame is over (or, if that cannot be
+    // done this time, from where the engine's finished picture was).
+    if (g_secondOfPair && g_pairFromBackBuffer) TakeGamePictureFrom(g_midFrameDrawTarget);
 }

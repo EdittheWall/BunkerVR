@@ -21,7 +21,7 @@ static const char* const kSlotNames[kGripSlotCount] = {
     "Cutters", "Wrench", "GasMask", "Flare", "Lighter", "PocketBag", "Medkit", "Bandage", "Dynamite", "DynamiteBundle",
     "Meat", "LockdownWheel", "DetonatorHandle", "RabbitDoll", "CommunicationsKey", "PillboxKey", "Fuse",
     // (hands at work)
-    "GunSupport", "Bullet", "Cord", "Door", "Loose", "BandageRoll", "Dogtag", "ShotgunPump", "MedkitBottle", "MedkitRoll" };
+    "GunSupport", "Bullet", "Cord", "Door", "Loose", "BandageRoll", "Dogtag", "ShotgunPump", "MedkitBottle", "MedkitRoll", "GrenadeRing" };
 
 // The same, as people call them (shown in the menu and the hand poses tool;
 // the file keeps the names above).
@@ -31,7 +31,8 @@ static const char* const kSlotTitles[kGripSlotCount] = {
     "Chain cutters", "Wrench", "Gas mask", "Flare", "Lighter", "Pocket bag", "Medkit", "Bandage", "Dynamite", "Dynamite bundle",
     "Meat", "Lockdown wheel", "Detonator handle", "Rabbit doll", "Communications key", "Pillbox key", "Fuse",
     "Steadying the gun", "Carrying a bullet", "Pulling the flashlight's cord", "Holding a door handle", "Holding a loose thing",
-    "Winding the bandage (the roll)", "Holding a dogtag", "Holding the shotgun's pump", "The medkit's bottle", "The medkit's dressing roll" };
+    "Winding the bandage (the roll)", "Holding a dogtag", "Holding the shotgun's pump", "The medkit's bottle", "The medkit's dressing roll",
+    "Pulling a grenade's pin (the ring)" };
 
 const char* GripItemName(int slot)
 {
@@ -52,7 +53,9 @@ bool GripSlotHasPlace(int slot)
 bool GripSlotHasHand(int slot, int hand)
 {
     if (slot < 0 || slot >= kGripSlotCount || hand < 0 || hand > 1) return false;
-    if (slot == kSlotGunSupport || slot == kSlotBullet || slot == kSlotShotgunPump || slot == kSlotMedkitBottle || slot == kSlotMedkitRoll) return hand == 0;
+    if (slot == kSlotGunSupport || slot == kSlotBullet || slot == kSlotShotgunPump || slot == kSlotMedkitBottle || slot == kSlotMedkitRoll ||
+        slot == kSlotGrenadeRing)
+        return hand == 0;
     if (slot == kSlotCord || slot == kSlotBandageRoll) return hand == 1;
     return true;
 }
@@ -74,6 +77,21 @@ static ItemGrip FreshGrip(int slot)
             g.pose.spread[i] = spread[i];
         }
         g.pose.cup = 0.60f;
+    }
+    else if (slot == kSlotGrenadeRing)
+    {
+        // The game's own pin pull: the first finger bent into a hook through the ring, the
+        // other three closed into the palm, the thumb along the side of the first. On from the
+        // start (a grenade's ring has no pose of the game's to fall back on).
+        const float curl[5] = { 0.45f, 0.62f, 0.88f, 0.92f, 0.94f };
+        const float spread[5] = { 15.0f, -6.0f, 0.0f, 3.0f, 6.0f };
+        for (int i = 0; i < 5; ++i)
+        {
+            g.pose.curl[i] = curl[i];
+            g.pose.spread[i] = spread[i];
+        }
+        g.pose.cup = 0.30f;
+        g.fingersSet = true;
     }
     return g;
 }
@@ -313,7 +331,7 @@ static void SaveGrips()
         for (int hand = 1; hand >= 0; --hand)
         {
             const ItemGrip& g = g_grips[slot][hand];
-            if ((!g.set && !g.fingersSet) || length <= 0 || length >= (int)sizeof(text) - 512) continue;
+            if ((!g.set && !g.fingersSet) || !GripSlotHasHand(slot, hand) || length <= 0 || length >= (int)sizeof(text) - 512) continue;
             length += snprintf(text + length, sizeof(text) - length, "%s %s: ", kSlotNames[slot], hand == 0 ? "left" : "right");
             if (GripSlotHasPlace(slot))
             {

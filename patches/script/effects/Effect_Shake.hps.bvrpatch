@@ -1,0 +1,8 @@
+BunkerVR patch 1
+file script/effects/Effect_Shake.hps
+from 9d75967bea55f45e0f2cd99fba4519b217455e92267358807c1c7a3aa204b984 10086
+to f5a0672484a86204090ff7f5de647d36ae77cc2da0bd8db308e71d45bfaf6741 10221
+=54
+-1
++		mbReduceCameraMotion = (cVR_Running() ? false : cLux_GetUserConfig().GetBool("Accessibility", "ReduceCameraMotion", false)); // BunkerVR: off while VR runs (the mod turns shakes into a buzz with comfort on; its row is left out in VR)
+end

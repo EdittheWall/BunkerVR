@@ -1,8 +1,14 @@
 BunkerVR patch 1
 file script/player/Player.hps
 from add166b8b97d6349dbb17bd551a114adfdc92df1a28da80c3230a34abc8c78fe 71399
-to 510e061ead706347dd39b1c481ee02c6206f19ef4c49ae7812b7208de064efe8 72284
-=195
+to eb1baa17dae9f0b54d5c5d7455082dde34e7b4bab62359ab4d6474e171c0d357 72484
+=187
+-1
++		mbUseNoHintsCursor = (cVR_Running() ? false : pConfig.GetBool("Gameplay", "CrosshairSimple", false)); // BunkerVR: the game's default while VR runs (its row is left out in VR)
+=3
+-1
++		mbHideDefaultCrosshair = (cVR_Running() ? false : pConfig.GetBool("Gameplay", "HideCrosshair", false)); // BunkerVR: the game's default while VR runs (its row is left out in VR)
+=3
 -1
 +		mbLeanToggleModeActive = (cVR_Running() ? 0 : pConfig.GetInt("Accessibility", "LeanMode", 0)) == 1; // BunkerVR: Hold while VR runs (the mod holds the game's buttons as long as a hand does)
 =1866

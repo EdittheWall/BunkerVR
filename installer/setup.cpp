@@ -546,12 +546,181 @@ static bool ApplyPatch(const std::vector<unsigned char>& original, const std::ve
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Finding the game (Steam)
+// Finding the game (Steam, then the Epic Games Store, then GOG)
 // ---------------------------------------------------------------------------------------------------------------
+
+// The game's exe in a folder: Steam's own, or else the build without Steam (which Steam installs beside its own,
+// and which the Epic and GOG copies are). "" if neither is there.
+static std::wstring GameExeIn(const std::wstring& folder)
+{
+    if (folder.empty()) return std::wstring();
+    if (FileExists(Join(folder, kGameExe))) return kGameExe;
+    if (FileExists(Join(folder, kGameExeNoSteam))) return kGameExeNoSteam;
+    return std::wstring();
+}
 
 static bool IsGameFolder(const std::wstring& folder)
 {
-    return !folder.empty() && FileExists(Join(folder, kGameExe)) && DirExists(Join(folder, L"script"));
+    return !GameExeIn(folder).empty() && DirExists(Join(folder, L"script"));
+}
+
+// The SHA-256 of the game's build without Steam that BunkerVR was made for (the Steam build's is in the payload):
+// Steam's AmnesiaTheBunker_NoSteam.exe, and the exe of the Epic and GOG copies, are this same file.
+static const char* const kNoSteamExeSha256 = "377664ba3e6fc84d4f9b04a75a1534868467106e7135fa951167e2c223c2dbd5";
+
+// A store's own JSON string value (the Epic Games Launcher's manifests): the text after "name": up to its closing
+// quote, with JSON's escapes undone ("\\" a backslash, "\/" a slash). "" if the name is not there.
+static std::string JsonString(const std::string& text, const char* name)
+{
+    std::string key = std::string("\"") + name + "\"";
+    size_t at = text.find(key);
+    if (at == std::string::npos) return std::string();
+    at = text.find(':', at + key.size());
+    if (at == std::string::npos) return std::string();
+    at = text.find('"', at + 1);
+    if (at == std::string::npos) return std::string();
+    std::string value;
+    for (size_t i = at + 1; i < text.size() && text[i] != '"'; ++i)
+    {
+        if (text[i] == '\\' && i + 1 < text.size()) value += text[++i];
+        else value += text[i];
+    }
+    return value;
+}
+
+// A setting for Setup's own tests, from the environment ("" when not set). Players never set these: they only point
+// Setup at stand-in folders in place of this PC's Steam, Epic and GOG installs (BUNKERVR_SETUP_TEST_NO_STEAM,
+// BUNKERVR_SETUP_TEST_EPIC_MANIFESTS, BUNKERVR_SETUP_TEST_GOG_FOLDERS), as BUNKERVR_SETUP_TEST_STEAM_ACCOUNT does for
+// the Steam account.
+static std::wstring TestSetting(const wchar_t* name)
+{
+    wchar_t value[1024];
+    DWORD length = GetEnvironmentVariableW(name, value, 1024);
+    if (length == 0 || length >= 1024) return std::wstring();
+    return std::wstring(value, length);
+}
+
+// The folders the Epic Games Launcher says it installed games in (its manifests, one JSON file per game). For
+// Setup's tests, BUNKERVR_SETUP_TEST_EPIC_MANIFESTS names a folder of manifests read instead.
+static std::vector<std::wstring> EpicFolders()
+{
+    std::vector<std::wstring> folders;
+    std::wstring manifests = TestSetting(L"BUNKERVR_SETUP_TEST_EPIC_MANIFESTS");
+    if (manifests.empty())
+    {
+        std::wstring programData = KnownFolder(FOLDERID_ProgramData);
+        if (programData.empty()) return folders;
+        manifests = Join(programData, L"Epic\\EpicGamesLauncher\\Data\\Manifests");
+    }
+    WIN32_FIND_DATAW found;
+    HANDLE find = FindFirstFileW(Join(manifests, L"*.item").c_str(), &found);
+    if (find == INVALID_HANDLE_VALUE) return folders;
+    do
+    {
+        std::vector<unsigned char> data;
+        if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (!ReadWhole(Join(manifests, found.cFileName), data)) continue;
+        std::wstring folder = Widen(JsonString(std::string(data.begin(), data.end()), "InstallLocation"));
+        for (wchar_t& c : folder) if (c == L'/') c = L'\\';
+        while (!folder.empty() && folder.back() == L'\\') folder.pop_back();
+        if (!folder.empty()) folders.push_back(folder);
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+    return folders;
+}
+
+// The folders GOG Galaxy says its games are in (the "path" of each game's key). For Setup's tests,
+// BUNKERVR_SETUP_TEST_GOG_FOLDERS gives them instead, separated by ';'.
+static std::vector<std::wstring> GogFolders()
+{
+    std::vector<std::wstring> folders;
+    std::wstring test = TestSetting(L"BUNKERVR_SETUP_TEST_GOG_FOLDERS");
+    if (!test.empty())
+    {
+        size_t start = 0;
+        while (start <= test.size())
+        {
+            size_t end = test.find(L';', start);
+            if (end == std::wstring::npos) end = test.size();
+            std::wstring folder = test.substr(start, end - start);
+            while (!folder.empty() && folder.back() == L'\\') folder.pop_back();
+            if (!folder.empty()) folders.push_back(folder);
+            start = end + 1;
+        }
+        return folders;
+    }
+    const wchar_t* keys[] = { L"SOFTWARE\\WOW6432Node\\GOG.com\\Games", L"SOFTWARE\\GOG.com\\Games" };
+    for (const wchar_t* key : keys)
+    {
+        HKEY games = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &games) != ERROR_SUCCESS) continue;
+        wchar_t name[256];
+        for (DWORD i = 0;; ++i)
+        {
+            DWORD length = 256;
+            if (RegEnumKeyExW(games, i, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+            std::wstring folder = RegString(HKEY_LOCAL_MACHINE, (std::wstring(key) + L"\\" + name).c_str(), L"path");
+            while (!folder.empty() && folder.back() == L'\\') folder.pop_back();
+            if (!folder.empty()) folders.push_back(folder);
+        }
+        RegCloseKey(games);
+    }
+    return folders;
+}
+
+enum class Store { Steam, Epic, Gog, Unknown };
+
+static bool SameFolder(const std::wstring& a, const std::wstring& b)
+{
+    return !a.empty() && _wcsicmp(a.c_str(), b.c_str()) == 0;
+}
+
+// Which store a game folder is from: Steam's has Steam's own library beside its exe; an Epic or GOG one is a
+// folder its launcher lists; any other (copied, or a launcher not running here) is told apart from Steam's by its
+// exe.
+static Store StoreOf(const std::wstring& folder)
+{
+    if (folder.empty()) return Store::Unknown;
+    if (FileExists(Join(folder, L"steam_api64.dll"))) return Store::Steam;
+    for (const std::wstring& f : EpicFolders()) if (SameFolder(f, folder)) return Store::Epic;
+    for (const std::wstring& f : GogFolders()) if (SameFolder(f, folder)) return Store::Gog;
+    return Store::Unknown;
+}
+
+// The store's name, for Setup's log.
+static std::wstring StoreName(Store store)
+{
+    switch (store)
+    {
+    case Store::Steam: return L"Steam";
+    case Store::Epic: return L"the Epic Games Store";
+    case Store::Gog: return L"GOG";
+    default: return L"not known";
+    }
+}
+
+// How the player gets the game's own files back, in their store's words.
+static std::wstring StoreVerifyWords(Store store)
+{
+    switch (store)
+    {
+    case Store::Steam: return L"In Steam, right-click Amnesia: The Bunker and choose Properties, Installed Files, \"Verify integrity of game files\"";
+    case Store::Epic: return L"In the Epic Games Launcher, open Amnesia: The Bunker's menu (the three dots) and choose Manage, then Verify";
+    case Store::Gog: return L"In GOG Galaxy, open Amnesia: The Bunker, then its settings, Manage installation, Verify / Repair";
+    default: return L"Verify the game's files in the store you installed it from (or install it again)";
+    }
+}
+
+// Where the player starts the game.
+static std::wstring StoreStartWords(Store store)
+{
+    switch (store)
+    {
+    case Store::Steam: return L"from Steam";
+    case Store::Epic: return L"from the Epic Games Launcher";
+    case Store::Gog: return L"from GOG Galaxy";
+    default: return L"as you usually do";
+    }
 }
 
 // Every "path" in Steam's libraryfolders.vdf (its own library first).
@@ -591,7 +760,9 @@ static std::vector<std::wstring> SteamLibraries()
 
 static std::wstring FindGame()
 {
-    for (const std::wstring& library : SteamLibraries())
+    // (Setup's tests of the other stores leave this PC's own Steam copy out: BUNKERVR_SETUP_TEST_NO_STEAM.)
+    const bool steam = TestSetting(L"BUNKERVR_SETUP_TEST_NO_STEAM").empty();
+    for (const std::wstring& library : steam ? SteamLibraries() : std::vector<std::wstring>())
     {
         std::vector<unsigned char> acf;
         std::wstring installDir = L"Amnesia The Bunker";
@@ -608,11 +779,17 @@ static std::wstring FindGame()
         std::wstring folder = Join(Join(library, L"steamapps\\common"), installDir);
         if (IsGameFolder(folder)) return folder;
     }
-    std::wstring uninstall = std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App ") + kSteamAppId;
-    std::wstring location = RegString(HKEY_LOCAL_MACHINE, uninstall.c_str(), L"InstallLocation", RRF_SUBKEY_WOW6464KEY);
-    if (IsGameFolder(location)) return location;
-    location = RegString(HKEY_LOCAL_MACHINE, uninstall.c_str(), L"InstallLocation", RRF_SUBKEY_WOW6432KEY);
-    if (IsGameFolder(location)) return location;
+    if (steam)
+    {
+        std::wstring uninstall = std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App ") + kSteamAppId;
+        std::wstring location = RegString(HKEY_LOCAL_MACHINE, uninstall.c_str(), L"InstallLocation", RRF_SUBKEY_WOW6464KEY);
+        if (IsGameFolder(location)) return location;
+        location = RegString(HKEY_LOCAL_MACHINE, uninstall.c_str(), L"InstallLocation", RRF_SUBKEY_WOW6432KEY);
+        if (IsGameFolder(location)) return location;
+    }
+    // Not on Steam: the Epic Games Store's copy, then GOG's (each launcher's own list of where its games are).
+    for (const std::wstring& folder : EpicFolders()) if (IsGameFolder(folder)) return folder;
+    for (const std::wstring& folder : GogFolders()) if (IsGameFolder(folder)) return folder;
     return std::wstring();
 }
 
@@ -999,7 +1176,7 @@ static Outcome Install(const std::wstring& game, const Payload& payload, Progres
                     rollBack();
                     SetupLog(L"install: the patch for " + Widen(path) + L" could not be applied; nothing changed");
                     out.message = L"BunkerVR's changes to " + Widen(path.substr(path.find_last_of('/') + 1)) +
-                                  L" couldn't be applied. Verify the game's files in Steam, then try again.";
+                                  L" couldn't be applied. " + StoreVerifyWords(StoreOf(game)) + L", then try again.";
                     return out;
                 }
                 data.swap(patched);
@@ -1174,8 +1351,7 @@ static Outcome Uninstall(const std::wstring& game, Progress& progress)
              L" of the game's own not put back");
     out.good = kept == 0;
     if (!out.good)
-        out.message = std::to_wstring(kept) + L" of the game's files couldn't be restored. In Steam, right-click Amnesia: The Bunker and choose Properties, Installed Files, "
-                                              L"\"Verify integrity of game files\" to restore them.";
+        out.message = std::to_wstring(kept) + L" of the game's files couldn't be restored. " + StoreVerifyWords(StoreOf(game)) + L" to restore them.";
     return out;
 }
 
@@ -1587,8 +1763,10 @@ static std::string SystemReport(const std::wstring& game, const Payload& payload
 #endif
     line("Game folder: " + Narrow(game));
     if (!game.empty()) AddGameFolderDlls(r, game);
-    std::string exeHash = game.empty() ? std::string() : FileSha256(Join(game, kGameExe));
-    line("Game exe SHA-256: " + exeHash + (payload.gameExeSha256.empty() ? "" : (exeHash == payload.gameExeSha256 ? " (the version BunkerVR was made for)"
+    std::wstring exe = GameExeIn(game);
+    std::string exeHash = exe.empty() ? std::string() : FileSha256(Join(game, exe));
+    bool madeFor = exeHash == payload.gameExeSha256 || exeHash == kNoSteamExeSha256;
+    line("Game exe SHA-256: " + exeHash + " (" + Narrow(exe) + ")" + (payload.gameExeSha256.empty() ? "" : (madeFor ? " (the version BunkerVR was made for)"
                                                                                                                   : " (NOT the version BunkerVR was made for)")));
     Manifest m = game.empty() ? Manifest() : ReadManifest(game);
     if (!m.present) line("BunkerVR: not installed by BunkerVR Setup");
@@ -1734,6 +1912,7 @@ struct App
     bool writable = true;
     bool running = false;
     bool versionKnownDifferent = false;
+    Store store = Store::Unknown; // where the game folder's copy is from (StoreOf), for the store's own words
 #ifdef BUNKERVR_COPY_LOCK
     TesterInfo tester;                   // whose copy this is (private test builds)
 #endif
@@ -1900,7 +2079,8 @@ static int CompareVersions(const std::wstring& a, const std::wstring& b)
 // Reads the folder's state again; called whenever it may have changed.
 static void Refresh()
 {
-    g.devFolder = !g.game.empty() && DirExists(Join(g.game, L".git"));
+    // (A development folder is a git repository: ".git" a folder, or in a linked worktree a file naming its repository.)
+    g.devFolder = !g.game.empty() && (DirExists(Join(g.game, L".git")) || FileExists(Join(g.game, L".git")));
     g.writable = g.game.empty() || FolderWritable(g.game);
     g.running = GameRunning();
     g.installed = g.game.empty() ? Manifest() : ReadManifest(g.game);
@@ -1909,7 +2089,13 @@ static void Refresh()
     g.steamAccount = SteamAccountNow();
     g.steamOther = g.steamAccount != 0 && !TesterAllows(g.tester, g.steamAccount);
 #endif
-    if (!g.game.empty() && !g.payload.gameExeSha256.empty()) g.versionKnownDifferent = FileSha256(Join(g.game, kGameExe)) != g.payload.gameExeSha256;
+    g.store = StoreOf(g.game);
+    if (!g.game.empty() && !g.payload.gameExeSha256.empty())
+    {
+        // (Steam's build or the build without Steam, each as BunkerVR was made for.)
+        std::string exeHash = FileSha256(Join(g.game, GameExeIn(g.game)));
+        g.versionKnownDifferent = exeHash != g.payload.gameExeSha256 && exeHash != kNoSteamExeSha256;
+    }
 }
 
 static void ShowPage(Page page)
@@ -2033,7 +2219,7 @@ static void Render()
         if (g.page == Page::Done)
         {
             head = L"BunkerVR " + g.payload.version + L" is installed";
-            line = L"Put on your headset and start Amnesia: The Bunker from Steam.";
+            line = L"Put on your headset and start Amnesia: The Bunker " + StoreStartWords(g.store) + L".";
         }
         else if (g.page == Page::Removed)
         {
@@ -2430,7 +2616,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
     Refresh();
     SetupLog(L"BunkerVR Setup " + g.payload.version + whose + L" started" + (wantLogs ? L" for the logs" : (wantUninstall ? L" to uninstall" : L"")) +
              (go.empty() ? L"" : L" (go " + go + L")") + (IsElevated() ? L" as administrator" : L"") + L"; the game: " +
-             (g.game.empty() ? std::wstring(L"not found") : g.game + (g.gameGiven ? L" (given)" : L"")) +
+             (g.game.empty() ? std::wstring(L"not found") : g.game + (g.gameGiven ? L" (given)" : L"") + L"; its store: " + StoreName(g.store)) +
              (g.installed.present ? L"; BunkerVR " + g.installed.version + L" installed there" : std::wstring()) +
              (g.devFolder ? L"; the development folder" : L"") + (g.running ? L"; the game is running" : L"") +
              (g.versionKnownDifferent ? L"; NOT the game's version BunkerVR was made for" : L"") + (g.payload.good ? L"" : L"; the installer is damaged"));

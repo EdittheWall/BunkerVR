@@ -192,6 +192,20 @@ struct Settings
     // Settings file only (eye_position_drawing).
     bool eyePositionForDrawing = true;
 
+    // Each eye is drawn at the headset's own resolution (the pixel density
+    // its software asks for), and taken straight from the engine's picture
+    // (resolution.cpp); the
+    // game's Resolution Scale is then a share of the headset's recommended
+    // size. Off: drawn at the window's size, as a flat game. Settings file
+    // only (headset_resolution).
+    bool headsetResolution = true;
+
+    // With the above: while the graphics card is too slow for the headset,
+    // the world is drawn smaller, down to 81% across and up and down, and back
+    // up when there is room (resolution.cpp, dynamic resolution). Settings
+    // file only (dynamic_resolution).
+    bool dynamicResolution = true;
+
     // ---- Accessibility
 
     // How strongly the controllers buzz: 0 = not at all, 1 = as designed.

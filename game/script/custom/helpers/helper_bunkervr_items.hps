@@ -131,6 +131,106 @@ float BunkerVR_FlareBoneOut(int alBone, float afCapOut)
 	return afCapOut - gvBunkerVR_FlareCordArc[alBone];
 }
 
+// BunkerVR: the grenades' pin and ring (grenade_frag.msh and gas_grenade.msh: the
+// same rig in both). The pin's bone j_pin is under j_root, whose 1/100 makes its
+// terms cm; the ring's bone j_ring is 1.20 cm along the pin's +x from it. The pin is
+// a rod along x through the fuse's head and both ears of the lever (2.4 cm long in
+// the frag grenade, 3.2 in the gas grenade); the ring is 3 cm across, flat in the x-y
+// plane, its middle 1.38 cm further along x than its bone. The game's own throw has
+// the left first finger hooked through the ring, pulling the pin out along x
+// (tool_grenade_throw_larm). Here the left hand's squeeze at the ring hooks the first
+// finger through it. Only a pull outward along the pin's line draws it: reaching on
+// in toward the grenade after the ring is taken counts for nothing (the pull is
+// counted from the furthest in the finger has been), and a pull across the line only
+// swivels the ring a little, until the finger slips off it. Drawn out, the pin first
+// holds while the drawn hand moves only a share of the pull (the tug: a hand drawn
+// behind the real one reads as resistance), then gives and drags out along its line,
+// a little slower than the hand (as stiffness does, unnoticed at that share), and is
+// free on the finger once it has slid its whole length.
+const cVector3f gvBunkerVR_PinBone = cVector3f(0.2678f, 7.1859f, -1.4058f);	// j_pin at rest in j_root's terms (cm), both grenades: where every
+// one of their animations puts it, through the holes in the lever's ears (the frag grenade's skin binds its pin 1.4 cm off,
+// at 0, 6.51, -2.59, where its lever has no hole: drawn by its animations, the game's pin is here all the same)
+const float gfBunkerVR_RingFromPin = 1.2032f;	// j_ring from j_pin, along x (cm)
+const float gfBunkerVR_RingMiddle = 1.38f;		// the ring's middle from j_ring, along x (cm)
+const float gfBunkerVR_RingHook = 0.45f;		// a finger hooked through it: the finger's middle, against its far inner edge, from its middle along x (cm)
+const float gfBunkerVR_PinTravelFrag = 2.6f;	// how far the pin slides out before it is free of the fuse (cm of the model)...
+const float gfBunkerVR_PinTravelGas = 3.3f;	// ...the gas grenade's
+const float gfBunkerVR_PinTake = 0.07f;		// the left first finger this near the ring's hook point takes it (meters)
+const float gfBunkerVR_PinStick = 0.025f;		// pulled out this far, the pin still holds (meters)...
+const float gfBunkerVR_PinGive = 0.25f;		// ...the drawn finger and the pin meanwhile moving this share of the pull...
+const float gfBunkerVR_PinDrag = 0.8f;		// ...then, given, sliding out at this share of it
+const float gfBunkerVR_PinSideGive = 0.015f;	// across the pin's line the drawn finger follows the real one this far (meters: the ring swivels)...
+const float gfBunkerVR_PinSlip = 0.12f;		// ...and this far across, the finger slips off the ring (the pin stays in)
+
+// The pin's place in j_root's terms (cm) for a grenade type ("Grenade" or "GasGrenade"): the same in both.
+cVector3f BunkerVR_PinBone(const tString &in asType)
+{
+	return gvBunkerVR_PinBone;
+}
+
+// How far its pin slides before it is out (cm of the model).
+float BunkerVR_PinTravel(const tString &in asType)
+{
+	return asType == "GasGrenade" ? gfBunkerVR_PinTravelGas : gfBunkerVR_PinTravelFrag;
+}
+
+// How far the drawn finger is from where it hooked the ring, along the pin's line
+// (meters), afOut the real finger's pull outward along the line from the furthest in it
+// has been: the tug's share of the pull while the pin holds; then, once it gives, the
+// drag's share.
+float BunkerVR_PinDrawn(float afOut, float afTravel)
+{
+	float fOut = cMath_Max(afOut, 0.0f);
+	if(fOut <= gfBunkerVR_PinStick) return gfBunkerVR_PinGive * fOut;
+	return gfBunkerVR_PinGive * gfBunkerVR_PinStick + gfBunkerVR_PinDrag * (fOut - gfBunkerVR_PinStick);
+}
+
+// How far the pin has slid out of the fuse (meters, 0 to afTravel): as far as the
+// drawn finger has drawn its ring.
+float BunkerVR_PinSlide(float afOut, float afTravel)
+{
+	return cMath_Clamp(BunkerVR_PinDrawn(afOut, afTravel), 0.0f, afTravel);
+}
+
+// The pull outward at which the pin is out (meters): it has held, given and slid its
+// whole length (afTravel, meters).
+float BunkerVR_PinOutAt(float afTravel)
+{
+	float fHeld = gfBunkerVR_PinGive * gfBunkerVR_PinStick;
+	return gfBunkerVR_PinStick + cMath_Max(afTravel - fHeld, 0.0f) / gfBunkerVR_PinDrag;
+}
+
+// Out: pulled outward far enough for the pin to have slid its whole length.
+bool BunkerVR_PinIsOut(float afOut, float afTravel)
+{
+	return afOut >= BunkerVR_PinOutAt(afTravel) - 0.00001f;
+}
+
+// What of a pull draws the pin: afAlong, the real finger's move from where it took the
+// ring along the pin's line (meters, outward +, the grenade's own move taken out),
+// counted from afInWas, the furthest in it has been since the take (0 or less, kept by
+// the caller as the least afAlong so far): never less than 0.
+float BunkerVR_PinOutward(float afAlong, float afInWas)
+{
+	return afAlong - cMath_Min(afInWas, afAlong);
+}
+
+// The part of a pull (meters, a way) across the pin's line (avAlong, of length 1): what
+// swivels the ring.
+cVector3f BunkerVR_PinAcross(const cVector3f &in avPull, const cVector3f &in avAlong)
+{
+	return avPull - avAlong * cMath_Vector3Dot(avPull, avAlong);
+}
+
+// How far across the line the drawn finger goes with the real one (the ring's swivel,
+// at most gfBunkerVR_PinSideGive).
+cVector3f BunkerVR_PinAcrossDrawn(const cVector3f &in avAcross)
+{
+	float fAcross = avAcross.Length();
+	if(fAcross <= gfBunkerVR_PinSideGive) return avAcross;
+	return avAcross * (gfBunkerVR_PinSideGive / fAcross);
+}
+
 // The turn that brings direction avFrom onto direction avTo by the shortest
 // way (about avAxisIfOpposite when they point exactly opposite ways). Same
 // as VRStringTurn in Prop_DynamoLantern.hps: both turn directions are built
@@ -478,4 +578,46 @@ bool BunkerVR_ItemFit(const tString &in asType, cVector3f &out avTip, cVector3f 
 		return true;
 	}
 	return false;
+}
+
+// BunkerVR: is this item put into what it is used on by hand (BunkerVR_ItemFit: the keys, the fuse)? In the headset
+// such an item is used only by its fit, never by the game's use button (PlayerState_UsingItem_Base.hps OnUse).
+bool BunkerVR_HasFit(const tString &in asType)
+{
+	cVector3f vTip, vPoints;
+	float fDepth, fTurn, fThread;
+	tString sSoundBolt, sSoundForced;
+	return BunkerVR_ItemFit(asType, vTip, vPoints, fDepth, fTurn, fThread, sSoundBolt, sSoundForced);
+}
+
+// BunkerVR: is this item used only by being brought to its place by hand in the headset, never by the game's use button
+// (PlayerState_UsingItem_Base.hps OnUse)? The fitted ones (BunkerVR_HasFit) and the lockdown wheel, put on its shaft by
+// hand (BunkerVR_WheelSeats), so that a squeeze pointed at its place never puts it on the game's way.
+bool BunkerVR_UsedByHandOnly(const tString &in asType)
+{
+	return asType == "LockdownWheel" || BunkerVR_HasFit(asType);
+}
+
+//------------------------------------------------------------
+
+// The lockdown wheel put on its shaft by hand (officer_hub, and the item test map's station laid out alike): no scene.
+// Both its models are one wheel, 724 points: a wheel 44.5 cm across on the end of an axle 2.8 cm thick, the axle's tip
+// (where it goes onto the shaft) at the model's origin and the wheel 27 to 34 cm along it. The one in the hand
+// (lockdown_wheel_rig, on its bone j_lockdown_wheel, at rest at the origin, unturned) has the wheel along its +x; the
+// one standing on the shaft ("Lockdown_Wheel", lockdown_wheel.ent, made active as the game's scene ends) the same
+// wheel along its -x, its origin where the tip sits. So it seats when the held one's tip is brought within
+// gfBunkerVR_WheelSeatReach of that, its axle lined up within gfBunkerVR_WheelSeatAlign of the standing one's.
+const float gfBunkerVR_WheelSeatReach = 0.07f;	// meters
+const float gfBunkerVR_WheelSeatAlign = 0.866f;	// the axles' directions this close (the cosine: 30 degrees)
+
+// Does the wheel held as a_mtxHeld (the bone's or the entity's world matrix) go on as the standing one at a_mtxSeat
+// (its entity's)? Also how far its tip is from there (meters) and how many degrees its axle is off.
+bool BunkerVR_WheelSeats(const cMatrixf &in a_mtxHeld, const cMatrixf &in a_mtxSeat, float &out afOff, float &out afDegrees)
+{
+	cVector3f vHeld = cMath_Vector3Normalize(cMath_MatrixMul3x3(a_mtxHeld, cVector3f(1.0f, 0.0f, 0.0f)));
+	cVector3f vSeat = cMath_Vector3Normalize(cMath_MatrixMul3x3(a_mtxSeat, cVector3f(-1.0f, 0.0f, 0.0f)));
+	float fDot = cMath_Clamp(cMath_Vector3Dot(vHeld, vSeat), -1.0f, 1.0f);
+	afOff = (a_mtxHeld.GetTranslation() - a_mtxSeat.GetTranslation()).Length();
+	afDegrees = cMath_ToDeg(cMath_ACos(fDot));
+	return afOff <= gfBunkerVR_WheelSeatReach && fDot >= gfBunkerVR_WheelSeatAlign;
 }

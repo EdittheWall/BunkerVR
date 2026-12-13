@@ -57,6 +57,8 @@ Cutscenes always play on a cinema screen in a dark room.
 |---|---|---|
 | Interaction Hints | Until Learned, Always, Off | The small labels that show how to use what your hands reach |
 | Show Learned Hints Again | | Every hint shows again until you've used it three times |
+| Game Hints | On, Off | The game's own hint messages, the same setting as in the game's Options |
+| Game Pausing Hints | On, Off | Whether those hints pause the game until you press a button |
 | Throw Assist | Off to High | Adds speed to thrown objects, so a gentle throw still travels far |
 | Grab Reach | Short to Very Long | How far beyond your hand you can grab and use objects |
 | Controller Vibration | Off to Strong | How strongly the controllers vibrate |

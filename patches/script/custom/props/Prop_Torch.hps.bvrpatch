@@ -1,8 +1,16 @@
 BunkerVR patch 1
 file script/custom/props/Prop_Torch.hps
 from 9f110b1b28c9f8ee83110c9964fe9f7b1ba77cf718e6632e019bb5c983138a98 15034
-to c4d96f1f837e86da46916ec66dcb7b03028325340369b929c1dc77dea54b117b 19576
-=95
+to 0e1c8ae83465621ae019df162bc00ea4f65de42ee3ba5991027483b2b65f54f6 21544
+=4
++#include "custom/helpers/helper_bunkervr_flame.hps" // BunkerVR: the fire follows the hand (OnAfterAnimationUpdate)
+=8
++// BunkerVR: in the headset, the torch's fire as a flame that follows the hand (cBunkerVR_Flame): a bigger fire than the
++// lighter's trails a little less per m/s and swings back more slowly.
++const float gfTorch_VRFlameDrag = 0.45f;
++const float gfTorch_VRFlameStiff = 90.0f;
++const float gfTorch_VRFlameDamp = 9.0f;
+=83
 +		// BunkerVR: logged, to explain a torch that drops from the hand as it
 +		// is taken out (see below).
 +		Log("BunkerVR: torch " + mBaseObj.GetName() + " taken out: fuel " + mfHealth + ", lit before: " + (mbLitOnceBefore ? "yes" : "no") + "\n");
@@ -88,7 +96,19 @@ to c4d96f1f837e86da46916ec66dcb7b03028325340369b929c1dc77dea54b117b 19576
 +		mbLitOnceBefore = true;
 +		LightFire();
 +		Item_RemoveTempRTUItem("BunkerVR_NoAnimation");
-=66
+=4
++	// BunkerVR: how the fire stands, for the body script's test command 128 (the global string BunkerVR_TorchSay).
++	void _Global_VRFlameSay()
++	{
++		cVector3f vLean = mVRFlame.mvLean;
++		cScript_SetGlobalVarString("BunkerVR_TorchSay", "the fire leaning " + int(cMath_ToDeg(mVRFlame.Tilt()) + 0.5f) +
++			" degrees towards (" + int(vLean.x * 100.f) + " " + int(vLean.z * 100.f) + "), moving " + int(mVRFlame.Speed() * 100.f + 0.5f) +
++			" cm/s at (" + int(mVRFlame.mvFootWas.x * 100.f) + " " + int(mVRFlame.mvFootWas.y * 100.f) + " " + int(mVRFlame.mvFootWas.z * 100.f) + ")");
++	}
++
++	//------------------------------------------------------------
++
+=62
 +		// BunkerVR: not while out unlit, waiting to be lit by hand: the
 +		// game's own wait is 1.5 s, by hand it can be longer.
 +		if (mbVRWaitingForFlame) return false;
@@ -98,6 +118,26 @@ to c4d96f1f837e86da46916ec66dcb7b03028325340369b929c1dc77dea54b117b 19576
 +				Log("BunkerVR: torch " + mBaseObj.GetName() + " burned out in the hand: dropped (fuel " + mfHealth + ", lit before: " + (mbLitOnceBefore ? "yes" : "no") + ")\n");
 =1
 +			}
-=170
+=59
++			// BunkerVR: in the headset the fire stands along the flame as the hand moves the torch (it trails the swing,
++			// heavier and slower than a lighter's flame, and rises again when still: cBunkerVR_Flame), not straight up.
++			if (cVR_Active())
++			{
++				mVRFlame.mfDrag = gfTorch_VRFlameDrag;
++				mVRFlame.mfStiff = gfTorch_VRFlameStiff;
++				mVRFlame.mfDamp = gfTorch_VRFlameDamp;
++				mVRFlame.Update(mtxEndBone.GetTranslation(), afTimeStep);
++				vRight = mVRFlame.mvLean;
++				vFwd = vFwd - vRight * cMath_Vector3Dot(vFwd, vRight);
++				if (vFwd.Length() < 0.1f) vFwd = cMath_Vector3Cross(vRight, pCam.GetRight());
++				vFwd.Normalize();
++			}
+=9
++		// BunkerVR: (in the headset the fire's lean above is its sway: not the view's turn)
++		if (cVR_Active()) return;
++		
+=96
++	[nosave] cBunkerVR_Flame mVRFlame; // BunkerVR: the fire as the hand moves the torch (in the headset)
+=6
 +	[nosave] bool mbVRWaitingForFlame = false; // BunkerVR: out unlit, to be lit by hand
 end

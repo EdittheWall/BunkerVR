@@ -1,12 +1,14 @@
 BunkerVR patch 1
 file script/props/Prop_PlayerBody.hps
 from ba36bdf8d3d2fa9de890ddce0c8df64ccd18782dc68bb4da635903418c3b6dff 20897
-to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
+to eb04f87a44836cf21a424c916c41e1899be6b0ca948b294f844edb78fb9c1ea8 607224
 =7
 +#include "custom/helpers/helper_bunkervr_shotgun.hps" // BunkerVR: the shotgun worked by hand
 +#include "custom/helpers/helper_bunkervr_hints.hps" // BunkerVR: hints shown on objects
 +#include "custom/helpers/helper_bunkervr_items.hps" // BunkerVR: the flare's cord
 +#include "custom/helpers/helper_bunkervr_maths.hps" // BunkerVR: BunkerVR_Slerp, a matrix slerp without the engine's NaN
++#include "custom/helpers/helper_bunkervr_reach.hps" // BunkerVR: nothing pressed or taken beyond a wall or a shut door
++#include "custom/helpers/helper_bunkervr_chain.hps" // BunkerVR: the molotov's rag swings (VRUpdateMolotovCloth)
 =21
 +// BunkerVR: the direction the fingers point relative to the controller's
 +// forward axis: mostly along it (0.94), tilted down a little (0.34), about
@@ -81,6 +83,26 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +const float gfVRMaskCurl = 0.5f;
 +// BunkerVR: how far a posed hand's fingers are bent when "open" (0 = flat, 1 = a fist).
 +const float gfVRRestCurl = 0.1f;
++// BunkerVR: a hand holding a ledge (VRLedgePalm, VRLedgeKnuckleAt, VRLedgeFingers): each finger's joints, knuckle,
++// middle, end (degrees towards the palm; the model's order: first, middle, ring, little finger, thumb), hanging
++// (the open hand of climbers on an edge: the knuckles bent most, the little finger a little less closed, the thumb
++// along the face beside the first finger) and turned onto the top (nearly flat); each finger's spread (degrees, +
++// towards the little finger; the thumb's + out from the hand).
++const float[] gvVRLedgeHookBend = { 70.0f, 35.0f, 15.0f,  72.0f, 35.0f, 15.0f,  70.0f, 35.0f, 15.0f,  65.0f, 30.0f, 15.0f,  8.0f, 10.0f, 8.0f };
++const float[] gvVRLedgeTopBend = { 6.0f, 6.0f, 3.0f,  6.0f, 6.0f, 3.0f,  6.0f, 6.0f, 3.0f,  8.0f, 8.0f, 4.0f,  5.0f, 5.0f, 5.0f };
++const float[] gvVRLedgeHookSpread = { -3.0f, 0.0f, 3.0f, 6.0f, -10.0f };
++const float[] gvVRLedgeTopSpread = { -6.0f, 0.0f, 6.0f, 12.0f, 30.0f };
++const float gfVRLedgeHandIn = 0.26f;		// the fingers turned this far towards the body's middle (radians, 15 degrees)
++const float gfVRLedgeKnuckleOff = 0.012f;	// the middle knuckle this far above the top (a finger's half thickness, the body's size)...
++const float gfVRLedgeKnuckleOut = 0.018f;	// ...and hanging, this far out of the face (the palm is thicker by the little finger)...
++const float gfVRLedgeKnuckleIn = 0.12f;		// ...and on the top, this far in from the edge (the heel of the hand 2 cm in)...
++const float gfVRLedgeHeelClear = 0.015f;	// ...the palm's half thickness, flat on the top...
++const float gfVRLedgeKnuckleTop = 0.022f;	// ...the middle knuckle this far above the top there (the palm's arch: the little finger's knuckle lower)...
++const float gfVRLedgeTurnPart = 0.7f;		// ...and the share of the way up over the edge in which the hand turns onto the top (the rest it slides in)
++const float gfVRLedgeFingerThick = 0.009f;	// a finger's half thickness: the fingertips settle this far above the top, and the check of fingers in the stone (VRLedgeHandNote)
++const float gfVRLedgeEndShare = 0.45f;		// a settling finger's end joint bends this share of its middle joint (VRLedgeSettleFinger)...
++const float gfVRLedgeSettleMost = 1.6f;		// ...the middle joint at most this far (radians)...
++const float gfVRLedgeLiftMost = -0.45f;		// ...and the first joint lifted at most this far the other way (radians, 26 degrees)
 +// BunkerVR: the hand tasks that can have poses of their own (see VRWorkPose).
 +// The same numbers as kSlotGunSupport... in the mod's grips.h
 +// (after the game's 33 items).
@@ -111,6 +133,20 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +// VRUpdateMedkit).
 +const int glVRWorkMedkitBottle = 41;
 +const int glVRWorkMedkitRoll = 42;
++// BunkerVR: the left first finger hooked through a grenade's ring, drawing its pin
++// (kSlotGrenadeRing in the mod's grips.h; VRUpdateGrenadePin in
++// PlayerBodyHandler.hps, VRUpdateGrenadeInHand here).
++const int glVRWorkGrenadeRing = 43;
++// BunkerVR: the molotov's rag as cloth (VRUpdateMolotovCloth): its bones from the neck out (their shape read from the
++// bottle's idle), each point's spring back to its place in that shape (1/s^2: stiff at the neck, soft at the end), the
++// air's damping (1/s) and gravity (m/s^2: the shape already hangs as with the bottle upright, so only the difference
++// pulls).
++const tString[] gvVRClothBones = { "j_cloth_1", "j_cloth_2", "j_cloth_3", "j_cloth_4", "j_cloth_5" };
++const float gfVRClothEndOn = 0.9f;	// (the point at the rag's end: past the last bone, this share of the last bone's length again)
++const float[] gvVRClothSolid = { -9.0f, 5.0f, 4.3f,  5.0f, 12.5f, 1.9f };	// the bottle's body and neck, as capsules along the root (cm from the root: from, to, radius with the rag's own thickness)
++const float[] gvVRClothStiff = { 0.0f, 900.0f, 420.0f, 280.0f, 200.0f, 170.0f };
++const float gfVRClothDamp = 9.0f;
++const float gfVRClothGravity = 9.8f;
 +// BunkerVR: the bandage wound round the left forearm (see VRUpdateBandage).
 +const float gfVRBandageRadius = 0.045f;	// how thick the forearm is taken to be (meters from its center), if the mod doesn't say
 +// BunkerVR: the medkit worked by hand (see VRUpdateMedkit). Lengths at the body's size.
@@ -139,7 +175,19 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +const cVector3f gvVRMedkitBagBack = cVector3f(0.0f, -3.9f, 0.0f);	// the bag's back (the same terms): a dropped bag lies on it
 +const cVector3f gvVRMedkitBottleGrip = cVector3f(0.035f, -0.045f, 0.0f);	// the bottle's base (j_bottle) in the left palm, its line along the palm's y
 +const cVector3f gvVRMedkitRollGrip = cVector3f(0.04f, 0.0f, 0.0f);		// the dressing's roll (j_Bandage_Roll) in the left palm, its axle along the palm's y
-+const tString gsVRMedkitDrinkSound = "player/tools/fuel/bottle_refill";	// the liquid heard while drinking (the game's own drinking sound is only in its opening level's sounds)
++// BunkerVR: the medkit's cork and drinking heard as the game's own medkit is: its use is one recording (11.4 s,
++// gsVRMedkitPackSound), whose cork pops at 3.7 s and whose drinking runs from 4.4 to 5.4 s, as the medkit's own use
++// animation (medkit_usage_medkit) has the cork leave the bottle and the bottle at the mouth. The engine starts its
++// plain sounds part-way (SetElapsedTime) but not the game's FMOD events, so the recording is started silent (kept
++// ready while a medkit is carried, VRMedkitPackPark), run to just before each part and held there paused, and heard
++// from there as the hands do the same step (VRMedkitPackUpdate).
++const tString gsVRMedkitPackSound = "player/tools/medkit/health_pack";
++const float gfVRMedkitPackCork = 3.62f;		// held here, silent, until the cork is pulled...
++const float gfVRMedkitPackCorkEnd = 4.1f;	// ...heard from there to here...
++const float gfVRMedkitPackDrink = 4.3f;		// ...held here, silent, until the bottle is at the lips...
++const float gfVRMedkitPackDrinkEnd = 5.5f;	// ...heard while it is, to here
++const float gfVRMedkitPackRush = 4.0f;		// a silent run to a part the hands have reached first goes this fast
++const float gfVRMedkitPackDrinkVolume = 1.0f;	// the drinking's volume: the recording's own, as the game plays it
 +// BunkerVR: the dressing wound onto a forearm by a bandage or the medkit (see VRPlaceWrap), as make_dressing.ps1 makes
 +// its model: in glVRWrapSlices slices, an eighth of a turn each.
 +const int glVRWrapSlices = 32;
@@ -152,6 +200,9 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +const float gfVRDressingWidth = 0.05f;			// ...its cloth this wide...
 +const float gfVRDressingLayer = 0.0013f;		// ...and this thick
 +const float gfVRArmNearest = 0.35f;	// the hand is never nearer the shoulder than this fraction of the arm's length (the arm backs away at its collar bone)
++const float gfVRArmKeepMove = 0.0005f;	// an arm bent again with its palm and collar bone within this of where they were (meters)...
++const float gfVRArmKeepTurn = 0.001f;	// ...and turned within this (each axis), at most gfVRArmKeepSince after it was bent, is left as it is (VRArmAsLeft)...
++const float gfVRArmKeepSince = 0.1f;	// ...(seconds: the game's clock moves on a step between a frame's two bendings)
 +const float gfVRArmStretch = 1.15f;	// a reaching arm may be stretched to this much of its own length, spread evenly along it, before the shoulder has to move
 +const float gfVRClavicleRate = 0.52f;	// the clavicle turns up or forward this much (radians) for each arm's length the hand is past half an arm's reach up or ahead...
 +const float gfVRClavicleMost = 0.52f;	// ...at most this much each way (radians, 30 degrees)
@@ -181,6 +232,18 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +const float gfVRHandPushAccel = 20.0f;	// and a pushed thing gains speed at most this fast (m/s per second; giving it the hand's speed at once feels rigid)
 +const float gfVRHandPushReach = 0.003f;	// a thing this close ahead of a moving hand counts as touched (meters; so a hand going along with a thing keeps pushing it)
 +const float gfVRHandHeavyMass = 10.0f;	// a thing this heavy or more is pushed by open hands no faster than a hand holding it drags it (kilograms: the most the player's own body shoves, Player.hps SetMaxPushMass)
++const float gfVRPalmThick = 0.04f;	// a palm presses a door, hatch, lid or drawer from this far before its face (its own thickness, meters; VRHandPress)...
++const float gfVRGunTipThick = 0.015f;	// ...and a gun held ready from this far before its muzzle (its barrel's half-thickness)
++// BunkerVR: a gun held ready stops at walls and floors (VRGunBlock): a ball round its muzzle, and one round its barrel
++// this far back from it (meters, at the hands' size: the revolver's frame, the shotgun's fore-end).
++const float gfVRGunTipRadius = 0.02f;
++const float gfVRGunMidRadius = 0.025f;
++const float gfVRGunMidBackRevolver = 0.1f;
++const float gfVRGunMidBackShotgun = 0.3f;
++const float gfVRGunResumeWithin = 1.0f;	// (off for less than this, seconds, it goes on from where it was drawn last: VRGunBlock)
++const float gfVRGunLostMore = 0.5f;
++const float gfVRGunPushSpeedMost = 20.0f;	// (a gun moving faster than this (m/s) has jumped, as the view does: it pushes nothing)
++const float gfVRGunShotHold = 0.8f;	// (from a gun's shot, its place in the hand is not measured for this long: its recoil, VRMeasureGunBarrel)	// (held back beyond gfVRHandLost and this, for two seconds, it starts again at the hand: the shotgun's barrel alone is 65 cm)
 +const float gfVRDoorPushForce = 30.0f;	// the most an open hand pushes a door, hatch, lid or drawer with (newtons; see VRPushPart)...
 +const float gfVRDoorShoveForce = 90.0f;	// ...and this much more for each m/s the palm moves into it, up to 3 m/s (a shove; see VRHandPushForce)
 +const float gfVRDoorBraceForce = 250.0f;	// a door coming at a hand is held back with up to this (newtons, or the push if more: a hand held out braces; without it a heavy door swung at a still hand passes through it)
@@ -197,6 +260,9 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +const float gfVRPushOut = 0.004f;		// ...and must come out to under this...
 +const float gfVRPushRearm = 0.1f;		// ...for this long (seconds) before it presses one again
 +const float gfVRPushNear = 0.6f;		// (buttons this far from the palm are checked; meters)
++const float gfVRReachShort = 0.02f;		// a way to what a hand touches is looked for to this far short of it (meters: what it is fixed to, a bolt's door, is never in the way; see VRCanReach)...
++const float gfVRReachRecheck = 0.15f;	// ...looked for again this often while a hand touches the same thing (seconds)...
++const float gfVRReachFront = 0.15f;		// ...and by way of a place this far out in front of a pressed thing's face (meters)
 +const float gfVRPushBuzz = 0.05f;		// the buzz of a press (seconds)...
 +const float gfVRPushBuzzStrength = 0.7f;	// ...and its strength
 +const float gfVRIndexTipBeyond = 0.8f;	// the index fingertip: beyond its last bone by this much of the bone before (see VRNoteIndexTip)
@@ -364,6 +430,8 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		
 +		VRUpdateLampString();
 +		VRUpdateFlareInHand(); // (the flare's cord to the left fingers, or the burning flare in the hand)
++		VRUpdateGrenadeInHand(); // (a grenade's pin and ring, drawn by the left first finger)
++		VRUpdateMolotovCloth(); // (the molotov's rag swinging as cloth)
 +		VRUpdateGunBullet();
 +		VRUpdateReadHeld();
 +		VRTimeMark(7103);
@@ -577,6 +645,231 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		}
 +	}
 +
++	// BunkerVR: the molotov's rag swings as cloth does (the user, 13 Dec: "the molotov having a physics cloth"; ITEM_POLISH
++	// S3): its five bones (j_cloth_1 at the bottle's neck to j_cloth_5, and a point at the rag's end) are a chain held at
++	// the neck (cBunkerVR_Chain), each point sprung back to where the rag's own shape has it, stiff at the neck and soft at
++	// the end, with gravity: it sags a little, lags behind a swing, overshoots and settles. Its shape is read once from the
++	// bottle's own idle (each bone's turn in the bottle's root's terms; the places along it from the model's file), then
++	// followed as the bottle moves. Stepped once a frame (drawn again from the same points at the arms' second placing),
++	// the bones turned onto the chain; the fire's light carried with the rag's burning part. Either hand.
++	void VRUpdateMolotovCloth()
++	{
++		iLuxEntity@ pMolotov = null;
++		for (uint i = 0; i < mvSocketAttachments.length() && pMolotov is null; i++)
++		{
++			iLuxEntity@ pAttach = cLux_ID_Entity(mvSocketAttachments[i].m_idEntity);
++			cMeshEntity@ pAttachMesh = pAttach !is null ? pAttach.GetMeshEntity() : null;
++			if(pAttachMesh !is null && pAttachMesh.GetBoneStateIndex("j_cloth_1") >= 0 && pAttachMesh.GetBoneStateIndex("j_cloth_5") >= 0) @pMolotov = pAttach;
++		}
++		if(pMolotov is null)
++		{
++			m_idVRCloth = tID_Invalid;
++			return;
++		}
++		cMeshEntity@ pMesh = pMolotov.GetMeshEntity();
++		cBoneState@ pRoot = pMesh.GetBoneStateFromName("j_root");
++		if(pRoot is null) return;
++		cMatrixf mtxRoot = pRoot.GetWorldMatrix();
++
++		// (A new molotov: its rag's shape read from its idle, once that plays at full weight: each bone's place and turn
++		// in the bottle's root's terms, as the game draws the rag hanging over the neck; and a point at the rag's end,
++		// beyond the last bone as far again as it is from the one before.)
++		if(pMolotov.GetID() != m_idVRCloth)
++		{
++			cAnimationState@ pIdle = pMesh.GetAnimationStateFromName("idle");
++			if(pIdle is null || pIdle.IsActive() == false || pIdle.GetWeight() < 0.99f) return;
++			cMatrixf mtxToRoot = cMath_MatrixInverse(mtxRoot);
++			mvVRClothTurn.resize(0);
++			mvVRClothAt.resize(0);
++			for (uint i = 0; i < gvVRClothBones.length(); ++i)
++			{
++				cBoneState@ pBone = pMesh.GetBoneStateFromName(gvVRClothBones[i]);
++				cMatrixf mtxIn = pBone !is null ? cMath_MatrixMul(mtxToRoot, pBone.GetWorldMatrix()) : cMatrixf_Identity;
++				mvVRClothAt.push_back(mtxIn.GetTranslation());
++				mtxIn.SetTranslation(cVector3f(0.0f));
++				mvVRClothTurn.push_back(mtxIn);
++			}
++			uint lEnd = mvVRClothAt.length() - 1;
++			mvVRClothAt.push_back(mvVRClothAt[lEnd] + (mvVRClothAt[lEnd] - mvVRClothAt[lEnd - 1]) * gfVRClothEndOn);
++			m_idVRCloth = pMolotov.GetID();
++			mVRCloth.Reset();
++			mVRCloth.mvStiff = gvVRClothStiff;
++			mVRCloth.mfDamp = gfVRClothDamp;
++			mfVRClothTime = float(cEngine_GetGameTime());
++		}
++
++		// The rag's shape where the bottle is now; the bottle's own way down (its root's -y), and its size (the root's
++		// units: cm in the model when it is drawn at a hundredth, else metres).
++		cMatrixf mtxTurnOnly = mtxRoot;
++		mtxTurnOnly.SetTranslation(cVector3f(0.0f));
++		cVector3f vBottleUp = cMath_MatrixMul3x3(mtxTurnOnly, cVector3f(0.0f, 1.0f, 0.0f));
++		float fSize = vBottleUp.Length();
++		if(fSize < 0.000001f) return;
++		vBottleUp = vBottleUp * (1.0f / fSize);
++		float fUnit = fSize < 0.1f ? 1.0f : 0.01f;
++		array<cVector3f> vRest;
++		for (uint i = 0; i < mvVRClothAt.length(); ++i)
++			vRest.push_back(cMath_MatrixMul(mtxRoot, mvVRClothAt[i]));
++
++		// The rag's shape already shows it hanging with the bottle upright: the pull on it is gravity less that (none
++		// with the bottle upright; turned over, the rag falls the other way). The bottle's body and neck are solid.
++		mVRCloth.mvForce = (cVector3f(0.0f, -1.0f, 0.0f) + vBottleUp) * gfVRClothGravity;
++		mVRCloth.mbForceSet = true;
++		mVRCloth.mvCapsuleA.resize(0);
++		mVRCloth.mvCapsuleB.resize(0);
++		mVRCloth.mvCapsuleRadius.resize(0);
++		for (uint c = 0; c + 2 < gvVRClothSolid.length(); c += 3)
++		{
++			mVRCloth.mvCapsuleA.push_back(cMath_MatrixMul(mtxRoot, cVector3f(0.0f, gvVRClothSolid[c] * fUnit, 0.0f)));
++			mVRCloth.mvCapsuleB.push_back(cMath_MatrixMul(mtxRoot, cVector3f(0.0f, gvVRClothSolid[c + 1] * fUnit, 0.0f)));
++			mVRCloth.mvCapsuleRadius.push_back(gvVRClothSolid[c + 2] * 0.01f * fSize * (fUnit < 0.5f ? 1.0f : 100.0f));
++		}
++
++		// Stepped once a frame.
++		float fNow = float(cEngine_GetGameTime());
++		float fStep = fNow - mfVRClothTime;
++		if(fStep > 0.0001f || fStep < 0.0f)
++		{
++			mVRCloth.Step(vRest, fStep);
++			mfVRClothTime = fNow;
++			uint lLast = vRest.length() - 1;
++			cScript_SetGlobalVarFloat("BunkerVR_ClothTipOff", mVRCloth.TipOff(vRest));
++			cScript_SetGlobalVarFloat("BunkerVR_ClothTipDrop", mVRCloth.mvAt.length() == vRest.length() ? vRest[lLast].y - mVRCloth.mvAt[lLast].y : 0.0f);
++			cScript_SetGlobalVarFloat("BunkerVR_ClothTipSpeed", mVRCloth.mvSpeed.length() == vRest.length() ? mVRCloth.mvSpeed[lLast].Length() : 0.0f);
++			cScript_SetGlobalVarFloat("BunkerVR_ClothTime", fNow);
++			cScript_SetGlobalVarFloat("BunkerVR_ClothTilt", cMath_ToDeg(cMath_ATan2(cMath_Sqrt(vBottleUp.x * vBottleUp.x + vBottleUp.z * vBottleUp.z), vBottleUp.y)));
++		}
++		if(mVRCloth.mvAt.length() != vRest.length()) return;
++
++		// Each bone turned from the rag's shape onto the chain, at its point.
++		cVector3f vSide = cMath_MatrixMul3x3(mtxTurnOnly, cVector3f(1.0f, 0.0f, 0.0f));
++		for (uint i = 0; i < gvVRClothBones.length() && i + 1 < vRest.length(); ++i)
++		{
++			cBoneState@ pBone = pMesh.GetBoneStateFromName(gvVRClothBones[i]);
++			if(pBone is null || i >= mvVRClothTurn.length()) continue;
++			cMatrixf mtxShape = cMath_MatrixMul(mtxTurnOnly, mvVRClothTurn[i]);
++			cMatrixf mtxTurn = BunkerVR_TurnOnto(vRest[i + 1] - vRest[i], mVRCloth.mvAt[i + 1] - mVRCloth.mvAt[i], vSide);
++			cMatrixf mtxBone = cMath_MatrixMul(mtxTurn, mtxShape);
++			mtxBone.SetTranslation(mVRCloth.mvAt[i]);
++			pBone.SetWorldMatrix(mtxBone);
++		}
++		cLuxProp@ pProp = cLux_ToProp(pMolotov);
++		iLight@ pFire = pProp !is null ? pProp.GetLightFromName("Light_Fire") : null;
++		if(pFire !is null) pFire.SetWorldPosition(mVRCloth.mvAt[3] + (mVRCloth.mvAt[4] - mVRCloth.mvAt[3]) * 0.1f);
++	}
++	// BunkerVR: a grenade or gas grenade in the right hand ("BunkerVR_PinEntity", set by
++	// VRUpdateGrenadePin in PlayerBodyHandler.hps; see "the grenades' pin and ring" in
++	// helper_bunkervr_items.hps). Measured for the body script's next update, in the
++	// drawn palms' terms: where a finger hooks through the ring at rest
++	// ("BunkerVR_PinRingInPalm"), the pin's line ("BunkerVR_PinAxisInPalm"), a cm of the
++	// model ("BunkerVR_PinCm"), and where the left first finger is
++	// ("BunkerVR_PinHookInPalm": its middle bone, three fifths of the way to the next).
++	// Then drawn as it says ("BunkerVR_PinDraw"): the pin slid out of the fuse along its
++	// line with its ring turned to the finger; or hanging from the finger, the ring on it
++	// and the pin below; or gone. From the pin's place at rest under j_root, not as last
++	// drawn, so placing it twice a frame (as the arms are) puts it in the same place. Done
++	// after the arms and the things in the hands are placed, so that it is where the hand
++	// is drawn this frame.
++	void VRUpdateGrenadeInHand()
++	{
++		tString sEntity = cScript_GetGlobalVarString("BunkerVR_PinEntity");
++		if(sEntity == "") return;
++		iLuxEntity@ pGrenade = null;
++		for (uint i = 0; i < mvSocketAttachments.length() && pGrenade is null; i++)
++		{
++			if(mvSocketAttachments[i].msSocket != "R_Hand") continue;
++			iLuxEntity@ pAttach = cLux_ID_Entity(mvSocketAttachments[i].m_idEntity);
++			if(pAttach !is null && pAttach.GetName() == sEntity) @pGrenade = pAttach;
++		}
++		cMeshEntity@ pMesh = pGrenade !is null ? pGrenade.GetMeshEntity() : null;
++		if(pMesh is null) return;
++		cBoneState@ pRoot = pMesh.GetBoneStateFromName("j_root");
++		cBoneState@ pPin = pMesh.GetBoneStateFromName("j_pin");
++		cBoneState@ pRing = pMesh.GetBoneStateFromName("j_ring");
++		if(pRoot is null || pPin is null || pRing is null) return;
++
++		// The grenade's own measures: its j_root (whose terms are cm, or m with the bones
++		// carrying the 1/100), the pin's line (its +x) and a cm of the model in the world.
++		cMatrixf mtxRoot = pRoot.GetWorldMatrix();
++		cMatrixf mtxRest = mtxRoot;
++		mtxRest.SetTranslation(cVector3f(0.0f));
++		float fSize = cMath_MatrixMul3x3(mtxRest, cVector3f(1.0f, 0.0f, 0.0f)).Length();
++		if(fSize < 0.000001f) return;
++		float fUnit = fSize < 0.1f ? 1.0f : 0.01f;
++		float fCm = fSize * fUnit;
++		cVector3f vAlong = cMath_MatrixMul3x3(mtxRest, cVector3f(1.0f, 0.0f, 0.0f)) * (1.0f / fSize);
++		cVector3f vPinRest = cMath_MatrixMul(mtxRoot, BunkerVR_PinBone(Item_GetHeldType(eItemHandlerHand_Right)) * fUnit);
++		cVector3f vHookRest = vPinRest + vAlong * ((gfBunkerVR_RingFromPin + gfBunkerVR_RingMiddle + gfBunkerVR_RingHook) * fCm);
++
++		// The left first finger (as the flare's VRUpdateFlareInHand finds it).
++		cMeshEntity@ pBodyMesh = mBaseObj.GetMeshEntity();
++		cBoneState@ pIndexA = pBodyMesh !is null ? VRFingerBone(pBodyMesh, true, 0, 2) : null;
++		cBoneState@ pIndexB = pBodyMesh !is null ? VRFingerBone(pBodyMesh, true, 0, 3) : null;
++		bool bFinger = pIndexA !is null && pIndexB !is null;
++		cVector3f vFinger = bFinger ? pIndexA.GetWorldPosition() + (pIndexB.GetWorldPosition() - pIndexA.GetWorldPosition()) * 0.6f : vHookRest;
++
++		cMatrixf mtxToRight = cMath_MatrixInverse(m_mtxVRPalmRight);
++		cScript_SetGlobalVarVector3f("BunkerVR_PinRingInPalm", cMath_MatrixMul(mtxToRight, vHookRest));
++		cScript_SetGlobalVarVector3f("BunkerVR_PinAxisInPalm", cMath_MatrixMul3x3(mtxToRight, vAlong));
++		cScript_SetGlobalVarFloat("BunkerVR_PinCm", fCm);
++		if(bFinger) cScript_SetGlobalVarVector3f("BunkerVR_PinHookInPalm", cMath_MatrixMul(cMath_MatrixInverse(m_mtxVRPalmLeft), vFinger));
++		cScript_SetGlobalVarString("BunkerVR_PinMeasureEntity", sEntity);
++		mlVRPinMeasureStamp = mlVRPinMeasureStamp % 1000000 + 1;
++		cScript_SetGlobalVarInt("BunkerVR_PinMeasureStamp", mlVRPinMeasureStamp);
++
++		int lDraw = cScript_GetGlobalVarInt("BunkerVR_PinDraw");
++		if(lDraw == 0)
++		{
++			// (The game's own pin, as its animation draws it: how far that is from the place the mod draws it out from,
++			// for tests (PlayerBodyHandler.hps test command 111).)
++			cScript_SetGlobalVarFloat("BunkerVR_PinRestOff", (pPin.GetWorldPosition() - vPinRest).Length());
++			return;
++		}
++		if(lDraw == 3)
++		{
++			// (Gone with the hand that opened: every part with "pin" in its name hidden, as the
++			// throwing state does for the thrown grenade.)
++			for (int i = 0; i < pMesh.GetSubMeshEntityNum(); ++i)
++			{
++				cSubMeshEntity@ pSub = pMesh.GetSubMeshEntity(i);
++				if(pSub !is null && cString_GetFirstStringPos(cString_ToLowerCase(pSub.GetName()), "pin") >= 0) pSub.SetVisible(false);
++			}
++			return;
++		}
++		cVector3f vPin;
++		cVector3f vRingAt;
++		cMatrixf mtxPinTurn = cMatrixf_Identity;
++		cMatrixf mtxRingTurn = cMatrixf_Identity;
++		cVector3f vAcross = cMath_MatrixMul3x3(mtxRest, cVector3f(0.0f, 0.0f, 1.0f));
++		if(lDraw == 1)
++		{
++			// Drawn out of the fuse along its line; the ring turned about its bone, its middle to the finger.
++			vPin = vPinRest + vAlong * (cScript_GetGlobalVarFloat("BunkerVR_PinSlide") * fCm);
++			vRingAt = vPin + vAlong * (gfBunkerVR_RingFromPin * fCm);
++			mtxRingTurn = BunkerVR_TurnOnto(vAlong, vFinger - vRingAt, vAcross);
++		}
++		else
++		{
++			// Hanging from the finger: the ring on it, the pin below the ring, both along the way from the finger.
++			cVector3f vHang = cMath_Vector3Normalize(cScript_GetGlobalVarVector3f("BunkerVR_PinHang"));
++			vRingAt = vFinger + vHang * ((gfBunkerVR_RingMiddle + gfBunkerVR_RingHook) * fCm);
++			vPin = vRingAt + vHang * (gfBunkerVR_RingFromPin * fCm);
++			mtxRingTurn = BunkerVR_TurnOnto(vAlong, vHang * -1.0f, vAcross);
++			mtxPinTurn = mtxRingTurn;
++		}
++		cMatrixf mtxPin = cMath_MatrixMul(mtxPinTurn, mtxRest);
++		mtxPin.SetTranslation(vPin);
++		pPin.SetWorldMatrix(mtxPin);
++		cMatrixf mtxRing = cMath_MatrixMul(mtxRingTurn, mtxRest);
++		mtxRing.SetTranslation(vRingAt);
++		pRing.SetWorldMatrix(mtxRing);
++		// (Read back from the bones as placed, for tests (PlayerBodyHandler.hps test command 111): how far the ring's
++		// middle is from the first finger, and how far the pin has moved from its place at rest.)
++		cVector3f vRingMiddle = cMath_MatrixMul(pRing.GetWorldMatrix(), cVector3f(gfBunkerVR_RingMiddle * fUnit, 0.0f, 0.0f));
++		cScript_SetGlobalVarFloat("BunkerVR_PinRingGap", (vRingMiddle - vFinger).Length());
++		cScript_SetGlobalVarFloat("BunkerVR_PinMoved", (pPin.GetWorldMatrix().GetTranslation() - vPinRest).Length());
++	}
++
 +	// BunkerVR: while the right hand has hold of the flashlight's cord, the
 +	// flashlight runs its own string to that hand (see VRUpdateString in
 +	// Prop_DynamoLantern.hps). It has to do that again each time the arms and
@@ -598,21 +891,6 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			
 +			cScript_RunGlobalFunc(pAttachProp.GetName(), "cScrPropDynamoLantern", "_Global_VRUpdateString");
 =5
-+	/////////////////////////////////////////////
-+	// BunkerVR: the body's arms follow the VR controllers.
-+	//
-+	// This runs right after the body's animation has been worked out for the
-+	// frame, which is where the game itself adjusts arm bones (see
-+	// PlayerState_UsingItem_Base.hps). For each hand whose controller is tracked:
-+	//   1. the upper arm and forearm are turned so that the wrist lands where
-+	//      the real wrist is (the arm slides out from the shoulder if that is
-+	//      further than it can reach),
-+	//   2. the hand is turned the way the real hand is turned.
-+	//
-+	// The VR mod answers through the camera: after setting a special roll value,
-+	// reading the camera's matrix returns the palm's data instead. Without the
-+	// mod (or with the controllers off) the answer does not match and the arms
-+	// are left to the game.
 +	// BunkerVR: Lambert, carried over the left shoulder, is kept clear of the
 +	// real eyes. On a flat screen the view stays where the carry animation has
 +	// the head, beside him; in VR the real head turns, leans and looks around
@@ -828,6 +1106,21 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		return mtx;
 +	}
 +
++	/////////////////////////////////////////////
++	// BunkerVR: the body's arms follow the VR controllers.
++	//
++	// This runs right after the body's animation has been worked out for the
++	// frame, which is where the game itself adjusts arm bones (see
++	// PlayerState_UsingItem_Base.hps). For each hand whose controller is tracked:
++	//   1. the upper arm and forearm are turned so that the wrist lands where
++	//      the real wrist is (the arm slides out from the shoulder if that is
++	//      further than it can reach),
++	//   2. the hand is turned the way the real hand is turned.
++	//
++	// The VR mod answers through the camera: after setting a special roll value,
++	// reading the camera's matrix returns the palm's data instead. Without the
++	// mod (or with the controllers off) the answer does not match and the arms
++	// are left to the game.
 +	void UpdateVRArms()
 +	{
 +		cLuxPlayer@ pVRPlayer = cLux_GetPlayer();
@@ -1120,6 +1413,16 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			// (Is each hand on a door, as the first hand or the other?)
 +			bool bVRLeftOnDoor = lVRDoorHand == 1 || lVRDoorHand2 == 1;
 +			bool bVRRightOnDoor = lVRDoorHand == 2 || lVRDoorHand2 == 2;
++			// A hand holding a ledge (PlayerState_ClimbLedge.hps VRShowHandsOnEdge) is drawn holding it as a person
++			// holds a ledge, wherever the real hand is (VRLedgePalm here; its knuckles put on the edge's corner and its
++			// fingers set in UpdateVRArm), and held there as a hand on a door is.
++			int lVRLedgeHands = VRLedgeHandsNow();
++			bool bVRLeftOnLedge = (lVRLedgeHands & 1) != 0 && (lVRPalms == 1 || lVRPalms == 3);
++			bool bVRRightOnLedge = (lVRLedgeHands & 2) != 0 && (lVRPalms == 2 || lVRPalms == 3);
++			if(bVRLeftOnLedge) mtxVRLeft = VRLedgePalm(0);
++			if(bVRRightOnLedge) mtxVRRight = VRLedgePalm(1);
++			mvVRLedgeHandOn[0] = bVRLeftOnLedge;
++			mvVRLedgeHandOn[1] = bVRRightOnLedge;
 +			// A right hand fitting an item into what it is used on (a key in its
 +			// lock: see VRUpdateFit in PlayerBodyHandler.hps) is drawn
 +			// where that puts the item, and held there as a hand on a door is:
@@ -1128,7 +1431,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			bool bVRRightFitted = VRFittedHand(lVRPalms == 2 || lVRPalms == 3, mtxVRFitted);
 +			if(bVRRightFitted) mtxVRRight = mtxVRFitted;
 +			mbVRRightFittedNow = bVRRightFitted; // (the item itself is put exactly there too: VRFittedThing, in VRPlaceHeldByGrip)
-+			bool bVRRightFixed = bVRRightOnDoor || bVRRightFitted;
++			bool bVRRightFixed = bVRRightOnDoor || bVRRightFitted || bVRRightOnLedge;
 +			// The left hand on the other handle of a tool held with both hands
 +			// (the bolt cutters, VRUpdateCutters in
 +			// PlayerBodyHandler.hps): drawn on it, held there as the fitted
@@ -1137,7 +1440,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			bool bVRLeftFitted = VRFittedLeftHand(lVRPalms == 1 || lVRPalms == 3, mtxVRLeftFitted);
 +			if(bVRLeftFitted) mtxVRLeft = mtxVRLeftFitted;
 +			mbVRLeftFittedNow = bVRLeftFitted;
-+			bool bVRLeftFixed = bVRLeftOnDoor || bVRLeftFitted;
++			bool bVRLeftFixed = bVRLeftOnDoor || bVRLeftFitted || bVRLeftOnLedge;
 +			// A hand holding the gas mask (VRUpdateMask in
 +			// PlayerBodyHandler.hps: "BunkerVR_MaskHand", 1 left, 2 right)
 +			// holds something: it pushes nothing.
@@ -1147,7 +1450,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			// drawn on the face they press, not through it. Worked out once a frame
 +			// (VRHandPress); the shift of the drawn hand is used in both of the
 +			// frame's bendings. Not the hand holding a door, nor a hand holding
-+			// an item or the gun.
++			// an item; a gun held ready presses with its muzzle (below).
 +			// Hands stop at walls, floors, tables and other solid things,
 +			// and empty ones push loose things (see VRHandBlock). Not a
 +			// hand that holds an item, a door, the gun
@@ -1176,6 +1479,13 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +				VRTimeMark(7080);
 +				mvVRBlockShift[0] = (lVRPalms == 1 || lVRPalms == 3) ? VRHandBlock(0, mtxVRLeft, fVRCurlLeft, fVRHandSize, bVRLeftBusy || bVRLeftHolds, bVRLeftHolds, bVRLeftFixed) : cVector3f(0.0f);
 +				mvVRBlockShift[1] = (lVRPalms == 2 || lVRPalms == 3) ? VRHandBlock(1, mtxVRRight, fVRCurlRight, fVRHandSize, bVRRightBusy || bVRRightHolds, bVRRightHolds, bVRRightFixed) : cVector3f(0.0f);
++				// A gun held ready stops at walls and floors by its own balls (VRGunBlock): the right hand, which holds no
++				// balls of its own while it holds the gun, is held back with it. Not while the revolver is open or just
++				// shut (the game's own animation moves it in the hand), as its press (below).
++				bool bVRGunSolid = bVRGun && mbVRMuzzleKnown && mbVRReloadOpen == false && mfVRBarrelHold <= 0.0f && bVRRightFixed == false &&
++								   (lVRPalms == 2 || lVRPalms == 3);
++				cVector3f vVRGunShift = VRGunBlock(mtxVRRight, fVRHandSize, bVRGunSolid);
++				if(bVRGunSolid) mvVRBlockShift[1] = vVRGunShift;
 +				VRTimeMark(7081);
 +
 +				// How far each empty hand is held back, for the code that picks
@@ -1216,8 +1526,21 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			if(mbVRFreshPose)
 +			{
 +				VRTimeMark(7082);
-+				mvVRHandShift[0] = (lVRPalms == 1 || lVRPalms == 3) ? VRHandPress(0, mtxVRLeft.GetTranslation(), bVRLeftFixed || lVRFingersLeft == 2) : cVector3f(0.0f);
-+				mvVRHandShift[1] = (lVRPalms == 2 || lVRPalms == 3) ? VRHandPress(1, mtxVRRight.GetTranslation(), bVRRightFixed || lVRFingersRight == 2 || bVRGun) : cVector3f(0.0f);
++				mvVRHandShift[0] = (lVRPalms == 1 || lVRPalms == 3) ? VRHandPress(0, mtxVRLeft.GetTranslation(), bVRLeftFixed || lVRFingersLeft == 2, gfVRPalmThick) : cVector3f(0.0f);
++				// A gun held ready presses with its muzzle as a palm does (from where VRMeasureGunBarrel
++				// found the muzzle from the palm): it pushes doors, hatches and drawers with the hand's
++				// strength, and the hand and the gun are drawn stopped at their face. Not while the
++				// revolver is open or just shut (its barrel is not measured then). On a change between
++				// the palm and the muzzle the press starts afresh (the point it presses from jumps).
++				bool bVRGunPress = bVRGun && mbVRMuzzleKnown && mbVRReloadOpen == false && mfVRBarrelHold <= 0.0f && bVRRightFixed == false;
++				if(bVRGunPress != mbVRGunPressing)
++				{
++					mbVRGunPressing = bVRGunPress;
++					mvVRTouchBody[1] = tID_Invalid;
++					mbVRPushKnown[1] = false;
++				}
++				cVector3f vVRRightPress = bVRGunPress ? cMath_MatrixMul(mtxVRRight, mvVRMuzzleInPalm) : mtxVRRight.GetTranslation();
++				mvVRHandShift[1] = (lVRPalms == 2 || lVRPalms == 3) ? VRHandPress(1, vVRRightPress, bVRRightFixed || (bVRGunPress == false && (lVRFingersRight == 2 || bVRGun)), bVRGunPress ? gfVRGunTipThick : gfVRPalmThick) : cVector3f(0.0f);
 +				VRTimeMark(7083);
 +			}
 +			if(bVRLeftFixed == false && mvVRHandShift[0].Length() > 0.0001f) mtxVRLeft.SetTranslation(mtxVRLeft.GetTranslation() + mvVRHandShift[0]);
@@ -1473,9 +1796,12 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		// pump", its placement (VRLeftOnPump) and its fingers, its own or else
 +		// the helper's (gvBunkerVR_PumpGrip..., gvBunkerVR_PumpCurls...).
 +		bool bVRLeftPump = mbVRShotgunInHand && mbVRLeftOnGun;
++		// (A grenade's ring on the left first finger: VRUpdateGrenadePin in PlayerBodyHandler.hps says so.)
++		bool bVRLeftOnRing = cScript_GetGlobalVarInt("BunkerVR_PinHooked") == 1 && mbVRGunInHand == false;
 +		int lVRWorkLeft = lVRTagHand == 0 ? glVRWorkDogtag : (mbVRLeftOnGun ? (bVRLeftPump ? glVRWorkShotgunPump : glVRWorkGunSupport) : (bVRTinLeft ? glVRItemBandage :
 +						  (bVRMedkitBottleLeft ? glVRWorkMedkitBottle : (bVRMedkitRollLeft ? glVRWorkMedkitRoll :
 +						  (mbVRBulletInHand ? glVRWorkBullet : (bVRLeftDoorPose ? glVRWorkDoor : (bVRLeftLoosePose ? glVRWorkLoose : -1)))))));
++		if(bVRLeftOnRing) lVRWorkLeft = glVRWorkGrenadeRing;
 +		int lVRWorkRight = lVRTagHand == 1 ? glVRWorkDogtag : (bVRRollRight ? glVRWorkBandageRoll : (mbVRCordHeld ? glVRWorkCord : (bVRRightDoorPose ? glVRWorkDoor : (bVRRightLoosePose ? glVRWorkLoose : -1))));
 +		bool bVRPoseLeft = (lVRPalms == 1 || lVRPalms == 3) && VRWorkPose(pVRCam, 0, lVRWorkLeft);
 +		bool bVRPoseRight = (lVRPalms == 2 || lVRPalms == 3) && mbVRGunInHand == false && VRWorkPose(pVRCam, 1, lVRWorkRight);
@@ -2043,6 +2369,329 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		return mtxHeld;
 +	}
 +
++	// BunkerVR: the hands holding a ledge (PlayerState_ClimbLedge.hps VRShowHandsOnEdge: "BunkerVR_LedgeHands", 1 left +
++	// 2 right, with a new "BunkerVR_LedgeHandStamp" each update; one unchanged for three updates has stopped).
++	int VRLedgeHandsNow()
++	{
++		int lStamp = cScript_GetGlobalVarInt("BunkerVR_LedgeHandStamp");
++		if(lStamp != mlVRLedgeStampSeen)
++		{
++			mlVRLedgeStampSeen = lStamp;
++			mlVRLedgeStaleFrames = 0;
++		}
++		else if(mbVRFreshPose)
++		{
++			mlVRLedgeStaleFrames++;
++		}
++		if(mlVRLedgeStaleFrames >= 3) return 0;
++		return cScript_GetGlobalVarInt("BunkerVR_LedgeHands");
++	}
++
++	// BunkerVR: a hand holding a ledge, as a person holds one: the open-hand grip of climbers on an edge and of the
++	// parkour "cat hang" (the palm against the face just below the corner, the fingers bent over the corner and lying on
++	// the top, the fingertips pressing down, the thumb on top beside the first finger: a ledge is too deep to wrap
++	// round, unlike a bar), turned onto the top as the climber comes up over it (the mantle: the palm flat on the top,
++	// the fingers forward into it; "BunkerVR_LedgeHandOver", 0 to 1). One pose that slides along the edge, turned by the
++	// edge, not by the controller, as VR toolkits pose a hand on an edge. The palm frame the arm takes the hand's turn
++	// from (see UpdateVRArm: the fingers along its -Z dipped by gfVRHandDip, the back of the hand along its X, the
++	// left hand's -X), at the hold; the hand itself is put by its knuckles (VRLedgeKnuckleAt) and its fingers set by
++	// VRLedgeFingers.
++	cMatrixf VRLedgePalm(int alHand)
++	{
++		cVector3f vOut = cScript_GetGlobalVarVector3f("BunkerVR_LedgeHandOut");
++		vOut.y = 0.0f;
++		if(vOut.Length() < 0.01f) vOut = cVector3f(0.0f, 0.0f, 1.0f);
++		vOut.Normalize();
++		cVector3f vUp = cVector3f(0.0f, 1.0f, 0.0f);
++		float fTurn = VRLedgeTurn(cMath_Clamp(cScript_GetGlobalVarFloat("BunkerVR_LedgeHandOver"), 0.0f, 1.0f));
++		// The fingers up the face (then over the corner), the back of the hand out of it; turned onto the top, the
++		// fingers into the top and the back of the hand up.
++		cVector3f vFingers = vUp * cMath_Cos(fTurn) - vOut * cMath_Sin(fTurn);
++		cVector3f vBack = vOut * cMath_Cos(fTurn) + vUp * cMath_Sin(fTurn);
++		// Turned a little in, the fingers towards the body's middle (the thumb's side), as hands on a ledge are.
++		cVector3f vThumbSide = cMath_Vector3Cross(vBack, vFingers);
++		if(alHand == 0) vThumbSide = vThumbSide * -1.0f;
++		vFingers = cMath_Vector3Normalize(vFingers * cMath_Cos(gfVRLedgeHandIn) + vThumbSide * cMath_Sin(gfVRLedgeHandIn));
++		// The palm frame that gives these: X the back of the hand (the left hand's -X), and -Z and Y such that -Z
++		// dipped by gfVRHandDip is the fingers.
++		cVector3f vX = alHand == 0 ? vBack * -1.0f : vBack;
++		float fDip = cMath_ATan2(gfVRHandDip, gfVRHandForward);
++		cVector3f vH = cMath_Vector3Normalize(cMath_Vector3Cross(vFingers, vX));
++		cVector3f vY = vFingers * -cMath_Sin(fDip) - vH * cMath_Cos(fDip);
++		cMatrixf mtxPalm = VRFrameMatrix(vX, vY);
++		mtxPalm.SetTranslation(cScript_GetGlobalVarVector3f(alHand == 0 ? "BunkerVR_LedgeHandGrip0" : "BunkerVR_LedgeHandGrip1"));
++		return mtxPalm;
++	}
++
++	// BunkerVR: where a hand holding a ledge has its middle finger's knuckle: on the corner where it holds, out of the
++	// face (gfVRLedgeKnuckleOut) and a finger's half thickness above the top (gfVRLedgeKnuckleOff); turned onto the top, gfVRLedgeKnuckleIn in
++	// from the edge (the heel of the hand at it).
++	cVector3f VRLedgeKnuckleAt(int alHand)
++	{
++		cVector3f vCorner = cScript_GetGlobalVarVector3f(alHand == 0 ? "BunkerVR_LedgeHandGrip0" : "BunkerVR_LedgeHandGrip1");
++		cVector3f vOut = cScript_GetGlobalVarVector3f("BunkerVR_LedgeHandOut");
++		vOut.y = 0.0f;
++		if(vOut.Length() > 0.01f) vOut.Normalize();
++		float fOver = cMath_Clamp(cScript_GetGlobalVarFloat("BunkerVR_LedgeHandOver"), 0.0f, 1.0f);
++		float fTurn = VRLedgeTurn(fOver);
++		// (Turned over the corner first, the palm rolling on it: the palm, its half thickness below the line of the
++		// knuckles (gfVRLedgeKnuckleOut hanging, gfVRLedgeHeelClear flat on the top, the knuckles gfVRLedgeKnuckleOff
++		// above the top hanging and gfVRLedgeKnuckleTop flat on it), just touching the corner all the
++		// way round, so the corner never goes into the hand; then, the palm flat on the top, slid in to gfVRLedgeKnuckleIn.)
++		float fSin = cMath_Sin(fTurn);
++		float fCos = cMath_Max(cMath_Cos(fTurn), 0.01f);
++		float fUpBy = gfVRLedgeKnuckleOff + (gfVRLedgeKnuckleTop - gfVRLedgeKnuckleOff) * fSin;
++		float fPalm = gfVRLedgeKnuckleOut + (gfVRLedgeHeelClear - gfVRLedgeKnuckleOut) * fSin;
++		float fOutBy = cMath_Max((fPalm - fUpBy * fSin) / fCos, 0.0f);
++		fOutBy -= gfVRLedgeKnuckleIn * BunkerVR_SmoothStep(gfVRLedgeTurnPart, 1.0f, fOver);
++		return vCorner + vOut * fOutBy + cVector3f(0.0f, fUpBy, 0.0f);
++	}
++
++	// BunkerVR: how far a hand holding a ledge is turned from hanging (0) to flat on the top (a right angle), by how far the
++	// climber has come up over it (VRLedgePalm, VRLedgeKnuckleAt): all of the turn in its first gfVRLedgeTurnPart, then
++	// the hand flat on the top while it slides in.
++	float VRLedgeTurn(float afOver)
++	{
++		return cMath_Clamp(afOver / gfVRLedgeTurnPart, 0.0f, 1.0f) * cMath_Pi * 0.5f;
++	}
++
++	// BunkerVR: the fingers of a hand holding a ledge (VRLedgePalm), each joint set by itself: the one number a finger
++	// has in a hand pose of its own closes its three joints in a fixed share (UpdateVRFingersFull), a fist's, and the
++	// open hand's hook bends the knuckle most. From the model's rest shape, spread, the first joint bent towards the
++	// palm as the table has it (gvVRLedgeHookBend: the knuckles about 70 degrees, so the fingers go over the corner;
++	// the thumb's first joint 20, on top beside the first finger; turned onto the top, gvVRLedgeTopBend: nearly flat,
++	// spread, the thumb out), then the other two together (the end joint gfVRLedgeEndShare of the middle's, as a
++	// finger curls) until the fingertip rests on the top, a finger's thickness above it (VRLedgeSettleFinger: the
++	// joints' angles found from the model itself, as procedural VR hands settle fingers on what they hold).
++	void VRLedgeFingers(cMeshEntity@ apMesh, bool abLeft, const cVector3f &in avFingersDir, const cVector3f &in avPalmDir, const cVector3f &in avThumbDir)
++	{
++		float fOver = cMath_Clamp(cScript_GetGlobalVarFloat("BunkerVR_LedgeHandOver"), 0.0f, 1.0f);
++		cVector3f vCorner = cScript_GetGlobalVarVector3f(abLeft ? "BunkerVR_LedgeHandGrip0" : "BunkerVR_LedgeHandGrip1");
++		cVector3f vKey = cVector3f(fOver, vCorner.y, 0.0f);
++		// (Not again when nothing has moved them since, at the same turn: see VRFingersAsLeft.)
++		if(VRFingersAsLeft(apMesh, abLeft, 3, vKey, vKey, vKey, vKey)) return;
++		cVector3f vOut = cScript_GetGlobalVarVector3f("BunkerVR_LedgeHandOut");
++		vOut.y = 0.0f;
++		if(vOut.Length() > 0.01f) vOut.Normalize();
++		cVector3f vThumb = cMath_Vector3Normalize(avThumbDir);
++		float fFoldWay = 1.0f;
++		if(cMath_Vector3Dot(cMath_Vector3Cross(avThumbDir, avFingersDir), avPalmDir) < 0.0f) fFoldWay = -1.0f;
++		for(int lFinger = 0; lFinger < 5; ++lFinger)
++		{
++			// (The model's order: first, middle, ring, little finger, thumb; see VRFingerBone.)
++			int lBones = lFinger == 4 ? 3 : 4;
++			int lFirstJoint = lFinger == 4 ? 1 : 2;
++			int lAt = lFinger * 3;
++			float fFirst = cMath_ToRad(gvVRLedgeHookBend[lAt] + (gvVRLedgeTopBend[lAt] - gvVRLedgeHookBend[lAt]) * fOver);
++			float fSpread = cMath_ToRad(gvVRLedgeHookSpread[lFinger] + (gvVRLedgeTopSpread[lFinger] - gvVRLedgeHookSpread[lFinger]) * fOver);
++			// (The first joint less where, with the rest straight, the finger would already go into the top: as far as a
++			// little the other way, the finger lifted as a hand pressed flat lifts it.)
++			for(int lTry = 0; lTry < 8; ++lTry)
++			{
++				for(int lBone = 1; lBone <= lBones; ++lBone)
++					VRFingerBoneToRest(apMesh, abLeft, lFinger, lBone);
++				cBoneState@ pBone1 = VRFingerBone(apMesh, abLeft, lFinger, 1);
++				cBoneState@ pBone2 = VRFingerBone(apMesh, abLeft, lFinger, 2);
++				cBoneState@ pBone3 = VRFingerBone(apMesh, abLeft, lFinger, 3);
++				if(lFinger < 4) VRTurnFingerBone(pBone2, pBone3, vThumb * -1.0f, fSpread);
++				else VRTurnFingerBone(pBone1, pBone2, vThumb, fSpread);
++				VRLedgeBendJoint(apMesh, abLeft, lFinger, lFirstJoint, fFirst, avPalmDir, avThumbDir, fFoldWay);
++				cVector3f vTip = VRFingerTip(apMesh, abLeft, lFinger);
++				if(vTip.y > vCorner.y + gfVRLedgeFingerThick || cMath_Vector3Dot(vTip - vCorner, vOut) > 0.0f) break;
++				if(fFirst <= gfVRLedgeLiftMost) break;
++				fFirst = cMath_Max(fFirst - 0.15f, gfVRLedgeLiftMost);
++			}
++			VRLedgeSettleFinger(apMesh, abLeft, lFinger, lFirstJoint, vCorner, vOut, avPalmDir, avThumbDir, fFoldWay);
++			// (The thumb, which at rest stands out from the palm's side, kept out of the stone: hanging, the palm is on
++			// the face, so it lies along the face beside the first finger.)
++			if(lFinger == 4) VRLedgeThumbClear(apMesh, abLeft, vCorner, vOut, avPalmDir);
++		}
++		VRFingersNoteLeft(apMesh, abLeft, 3, vKey, vKey, vKey, vKey);
++		if(abLeft) mfVRCurlAppliedL = 0.0f;
++		else mfVRCurlAppliedR = 0.0f;
++	}
++
++	// BunkerVR: one finger joint of a hand holding a ledge bent towards the palm by afBend (radians), about its own hinge
++	// (as UpdateVRFingersFull: the four fingers' hinges lie across the hand, the thumb's turned to fold in towards the
++	// palm and the little finger).
++	void VRLedgeBendJoint(cMeshEntity@ apMesh, bool abLeft, int alFinger, int alJoint, float afBend, const cVector3f &in avPalmDir,
++						  const cVector3f &in avThumbDir, float afFoldWay)
++	{
++		if(afBend < 0.001f && afBend > -0.001f) return;
++		cBoneState@ pJoint = VRFingerBone(apMesh, abLeft, alFinger, alJoint);
++		if(pJoint is null) return;
++		cMatrixf mtxJoint = pJoint.GetWorldMatrix();
++		cVector3f vHingeInJoint = alFinger == 4 ? cVector3f(0.0f, 0.0f, 1.0f) : cVector3f(0.0f, 1.0f, 0.0f);
++		cVector3f vHinge = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxJoint, vHingeInJoint));
++		cVector3f vAlong = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxJoint, cVector3f(abLeft ? 1.0f : -1.0f, 0.0f, 0.0f)));
++		cVector3f vFold;
++		if(alFinger < 4)
++		{
++			if(cMath_Vector3Dot(vHinge, avThumbDir) < 0.0f) vHinge = vHinge * -1.0f;
++			vFold = cMath_Vector3Cross(vHinge, vAlong) * afFoldWay;
++		}
++		else
++		{
++			vFold = cMath_Vector3Cross(vHinge, vAlong);
++			if(cMath_Vector3Dot(vFold, avPalmDir + avThumbDir * -0.6f) < 0.0f) vFold = vFold * -1.0f;
++		}
++		cVector3f vAlongWanted = vAlong * cMath_Cos(afBend) + vFold * cMath_Sin(afBend);
++		VRTurnBoneAbout(pJoint, VRTurnBetween(vAlong, vAlongWanted, vHinge), mtxJoint.GetTranslation());
++	}
++
++	// BunkerVR: how far a finger's joints and tip go into a ledge's stone (the corner's solid: below the top and
++	// behind the face, each a ball of a finger's thickness). (VRLedgeThumbClear.)
++	float VRLedgeFingerInto(cMeshEntity@ apMesh, bool abLeft, int alFinger, const cVector3f &in avCorner, const cVector3f &in avOut)
++	{
++		float fDeepest = 0.0f;
++		int lFirst = alFinger == 4 ? 1 : 2;
++		int lLast = alFinger == 4 ? 3 : 4;
++		for(int lBone = lFirst; lBone <= lLast + 1; ++lBone)
++		{
++			cVector3f vAt;
++			if(lBone <= lLast)
++			{
++				cBoneState@ pBone = VRFingerBone(apMesh, abLeft, alFinger, lBone);
++				if(pBone is null) continue;
++				vAt = pBone.GetWorldPosition();
++			}
++			else vAt = VRFingerTip(apMesh, abLeft, alFinger);
++			fDeepest = cMath_Max(fDeepest, cMath_Min(avCorner.y + gfVRLedgeFingerThick - vAt.y, gfVRLedgeFingerThick - cMath_Vector3Dot(vAt - avCorner, avOut)));
++		}
++		return fDeepest;
++	}
++
++	// BunkerVR: a hand holding a ledge: its thumb turned out from the palm's side (towards the back of the hand, 10
++	// degrees at a time, 60 at most) until none of it is in the stone.
++	void VRLedgeThumbClear(cMeshEntity@ apMesh, bool abLeft, const cVector3f &in avCorner, const cVector3f &in avOut, const cVector3f &in avPalmDir)
++	{
++		cBoneState@ pBone1 = VRFingerBone(apMesh, abLeft, 4, 1);
++		cBoneState@ pBone2 = VRFingerBone(apMesh, abLeft, 4, 2);
++		if(pBone1 is null || pBone2 is null) return;
++		for(int lStep = 0; lStep < 6; ++lStep)
++		{
++			if(VRLedgeFingerInto(apMesh, abLeft, 4, avCorner, avOut) <= 0.002f) return;
++			VRTurnFingerBone(pBone1, pBone2, avPalmDir * -1.0f, 0.1745f);
++		}
++	}
++
++	// BunkerVR: a finger's tip as drawn (beyond its last joint by about that bone's length).
++	cVector3f VRFingerTip(cMeshEntity@ apMesh, bool abLeft, int alFinger)
++	{
++		int lLast = alFinger == 4 ? 3 : 4;
++		cBoneState@ pLast = VRFingerBone(apMesh, abLeft, alFinger, lLast);
++		cBoneState@ pBefore = VRFingerBone(apMesh, abLeft, alFinger, lLast - 1);
++		if(pLast is null || pBefore is null) return cVector3f(0.0f);
++		cVector3f vLast = pLast.GetWorldPosition();
++		return vLast + (vLast - pBefore.GetWorldPosition()) * 0.85f;
++	}
++
++	// BunkerVR: a finger of a hand holding a ledge, its first joint bent, settled on the top: its other two joints
++	// bent together (the end joint gfVRLedgeEndShare of the middle's) until its tip is a finger's thickness above the
++	// top (two secant steps from straight and from fully bent, the model's own bones measured each time); a finger
++	// whose tip is not over the top, or already rests there straight, is left straight from there; one that cannot
++	// come down that far is bent fully.
++	void VRLedgeSettleFinger(cMeshEntity@ apMesh, bool abLeft, int alFinger, int alFirstJoint, const cVector3f &in avCorner, const cVector3f &in avOut,
++							 const cVector3f &in avPalmDir, const cVector3f &in avThumbDir, float afFoldWay)
++	{
++		float fWantY = avCorner.y + gfVRLedgeFingerThick;
++		// Straight from the first joint on.
++		cVector3f vTip = VRFingerTip(apMesh, abLeft, alFinger);
++		float fH0 = vTip.y - fWantY;
++		if(fH0 <= 0.0f || cMath_Vector3Dot(vTip - avCorner, avOut) > 0.0f) return;
++		// Fully bent.
++		float fMost = gfVRLedgeSettleMost;
++		VRLedgeCurlRest(apMesh, abLeft, alFinger, alFirstJoint, fMost, avPalmDir, avThumbDir, afFoldWay);
++		float fH1 = VRFingerTip(apMesh, abLeft, alFinger).y - fWantY;
++		if(fH1 >= 0.0f) return;
++		// Between: where the tip's height crosses, by the line through the two, then once more from the nearer side.
++		float fS = fMost * fH0 / (fH0 - fH1);
++		VRLedgeCurlRest(apMesh, abLeft, alFinger, alFirstJoint, fS, avPalmDir, avThumbDir, afFoldWay);
++		float fHS = VRFingerTip(apMesh, abLeft, alFinger).y - fWantY;
++		float fS2 = fHS > 0.0f ? fS + (fMost - fS) * fHS / (fHS - fH1) : fS * fH0 / (fH0 - fHS);
++		VRLedgeCurlRest(apMesh, abLeft, alFinger, alFirstJoint, cMath_Clamp(fS2, 0.0f, fMost), avPalmDir, avThumbDir, afFoldWay);
++	}
++
++	// (The finger's two joints after its first back to rest, then bent: the middle by afBend, the end by its share.)
++	void VRLedgeCurlRest(cMeshEntity@ apMesh, bool abLeft, int alFinger, int alFirstJoint, float afBend, const cVector3f &in avPalmDir,
++						 const cVector3f &in avThumbDir, float afFoldWay)
++	{
++		VRFingerBoneToRest(apMesh, abLeft, alFinger, alFirstJoint + 1);
++		VRFingerBoneToRest(apMesh, abLeft, alFinger, alFirstJoint + 2);
++		VRLedgeBendJoint(apMesh, abLeft, alFinger, alFirstJoint + 1, afBend, avPalmDir, avThumbDir, afFoldWay);
++		VRLedgeBendJoint(apMesh, abLeft, alFinger, alFirstJoint + 2, afBend * gfVRLedgeEndShare, avPalmDir, avThumbDir, afFoldWay);
++	}
++
++	// BunkerVR, for checking (the body script's test command 121): how a hand holding a ledge sits on it, as it is
++	// drawn: how far any of its fingers' joints or tips, or its palm, goes into the stone (the corner's solid: below the
++	// top and behind the face, each taken as a ball of a finger's thickness, the palm's thicker), and which; its middle
++	// knuckle against the corner; how high the fingertips lying over the top are above it. Into "BunkerVR_LedgeHandSay0/1".
++	void VRLedgeHandNote(cMeshEntity@ apMesh, bool abLeft)
++	{
++		int lHand = abLeft ? 0 : 1;
++		cVector3f vCorner = cScript_GetGlobalVarVector3f(lHand == 0 ? "BunkerVR_LedgeHandGrip0" : "BunkerVR_LedgeHandGrip1");
++		cVector3f vOut = cScript_GetGlobalVarVector3f("BunkerVR_LedgeHandOut");
++		vOut.y = 0.0f;
++		if(vOut.Length() > 0.01f) vOut.Normalize();
++		array<tString> vNames = {"first finger", "middle finger", "ring finger", "little finger", "thumb"};
++		float fDeepest = 0.0f;
++		tString sDeepest = "nothing";
++		float fTipsLowest = 9.0f;
++		for(int lFinger = 0; lFinger < 5; ++lFinger)
++		{
++			int lFirst = lFinger == 4 ? 1 : 2;
++			int lLast = lFinger == 4 ? 3 : 4;
++			cVector3f vBefore = cVector3f(0.0f);
++			cVector3f vLast = cVector3f(0.0f);
++			for(int lBone = lFirst; lBone <= lLast + 1; ++lBone)
++			{
++				cVector3f vAt;
++				if(lBone <= lLast)
++				{
++					cBoneState@ pBone = VRFingerBone(apMesh, abLeft, lFinger, lBone);
++					if(pBone is null) break;
++					vAt = pBone.GetWorldPosition();
++					vBefore = vLast;
++					vLast = vAt;
++				}
++				else
++				{
++					// (The tip: beyond the last joint by about that bone's own length.)
++					vAt = vLast + (vLast - vBefore) * 0.85f;
++					if(cMath_Vector3Dot(vAt - vCorner, vOut) < 0.0f) fTipsLowest = cMath_Min(fTipsLowest, vAt.y - vCorner.y);
++				}
++				float fInto = cMath_Min(vCorner.y + gfVRLedgeFingerThick - vAt.y, gfVRLedgeFingerThick - cMath_Vector3Dot(vAt - vCorner, vOut));
++				if(fInto > fDeepest)
++				{
++					fDeepest = fInto;
++					sDeepest = "the " + vNames[lFinger] + (lBone <= lLast ? "'s joint " + (lBone - lFirst + 1) : "'s tip");
++				}
++			}
++		}
++		// (The palm: the wrist and the four fingers' bones inside it, where each starts, as balls a little thicker than a
++		// finger. Not the hand's socket: that is where a held rod would run, in front of the palm.)
++		for(int lPart = 0; lPart < 5; ++lPart)
++		{
++			cBoneState@ pPart = lPart == 4 ? VRArmBone(apMesh, abLeft, 9) : VRFingerBone(apMesh, abLeft, lPart, 1);
++			if(pPart is null) continue;
++			cVector3f vPart = pPart.GetWorldPosition();
++			float fThick = gfVRLedgeFingerThick * (lPart == 4 ? 2.0f : 1.3f);
++			float fInto = cMath_Min(vCorner.y + fThick - vPart.y, fThick - cMath_Vector3Dot(vPart - vCorner, vOut));
++			if(fInto > fDeepest)
++			{
++				fDeepest = fInto;
++				sDeepest = lPart == 4 ? "the wrist" : "the palm by the " + vNames[lPart];
++			}
++		}
++		cBoneState@ pKnuckle = VRFingerBone(apMesh, abLeft, 1, 2);
++		cVector3f vKnuckle = pKnuckle !is null ? pKnuckle.GetWorldPosition() : vCorner;
++		cScript_SetGlobalVarString(lHand == 0 ? "BunkerVR_LedgeHandSay0" : "BunkerVR_LedgeHandSay1",
++								   (abLeft ? "the left hand: " : "the right hand: ") + int(fDeepest * 1000.0f + 0.5f) + " mm into the stone (" + sDeepest +
++								   "), its middle knuckle " + int(cMath_Vector3Dot(vKnuckle - vCorner, vOut) * 1000.0f) + " mm out of the face and " +
++								   int((vKnuckle.y - vCorner.y) * 1000.0f) + " mm above the top, the fingertips over the top " +
++								   (fTipsLowest < 8.0f ? int(fTipsLowest * 1000.0f) + " mm above it at the lowest" : "none"));
++	}
++
 +	// BunkerVR: the right hand fitting an item into what it is used on (a key
 +	// in its lock; see VRUpdateFit in PlayerBodyHandler.hps): the body script
 +	// says each update where the hand is to be drawn, with a new stamp
@@ -2121,15 +2770,15 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	// found by casting the palm's path since last frame (from 3 cm behind it to
 +	// 4 cm ahead), or the path of a thing coming at the palm (VRFirstPress);
 +	// from then on the touch is kept as a place and a direction on the thing,
-+	// which move with it. While the palm is less than 4 cm from that face (its
-+	// own thickness), the thing is moved so that its face comes back to the
++	// which move with it. While the palm is less than afThick from that face (its
++	// own thickness, gfVRPalmThick; a gun's muzzle: gfVRGunTipThick), the thing is moved so that its face comes back to the
 +	// hand (VRPushPart), the deeper the faster, and the hand is drawn on the
 +	// face, not through it. Let go when the palm is 10 cm off the face, 35 cm
 +	// along it, or 40 cm through it. Loose things are left alone, so that
 +	// reaching for a can doesn't knock it away. (Pushed by knocks instead, the
 +	// door feels punched, and the hand goes through.)
 +	// Returns how far the drawn hand is moved from the palm (0 0 0: not at all).
-+	cVector3f VRHandPress(int alHand, const cVector3f &in avPalm, bool abBusy)
++	cVector3f VRHandPress(int alHand, const cVector3f &in avPalm, bool abBusy, float afThick)
 +	{
 +		cVector3f vLast = mvVRPushLast[alHand];
 +		mvVRPushLast[alHand] = avPalm;
@@ -2188,7 +2837,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		}
 +		VRLearnHinge(alHand, pBody);
 +
-+		float fDepth = 0.04f - fOff; // how far the palm is into the hand's own thickness from the face
++		float fDepth = afThick - fOff; // how far the palm is into the hand's own thickness from the face
 +		// The palm's own speed into the face (from where it was at the last
 +		// update, as drawn on the face then), the mean of this update's and the
 +		// last one's (one update's alone carries the tracking's own tremble
@@ -2435,8 +3084,9 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		cVector3f vFace = cMath_MatrixMul(mtxBody, mvVRTouchPoint[alHand]);
 +		cVector3f vOut = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxBody, mvVRTouchOut[alHand]));
 +		bool bSeen = cMath_Vector3Dot(vOut, cLux_GetPlayer().GetCamera().GetPosition() - vFace) > 0.0f;
-+		Log("BunkerVR door: the " + (alHand == 0 ? "left" : "right") + " hand " + asWhat + " " + apBody.GetName() + " (" + asHow + ")" + sJoint +
++		Log("BunkerVR door: the " + (alHand == 0 ? "left hand" : (mbVRGunPressing ? "gun (its muzzle)" : "right hand")) + " " + asWhat + " " + apBody.GetName() + " (" + asHow + ")" + sJoint +
 +			", " + apBody.GetJointNum() + " joint(s); the face at " + VRCmText(vFace) + " cm looks " + VRCmText(vOut) + " hundredths, " + (bSeen ? "towards" : "away from") + " the eyes\n");
++		cVR_Say("door: the " + (alHand == 0 ? "left hand" : (mbVRGunPressing ? "gun" : "right hand")) + " " + asWhat + " " + apBody.GetName() + " (" + asHow + ")" + sJoint); // (and into the mod's log, for checks)
 +	}
 +
 +	// BunkerVR: where the fingers' ball is from the palm's (see VRHandBlock):
@@ -3107,6 +3757,45 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		cScript_SetGlobalVarFloat("BunkerVR_TagPinchTime" + lHand, float(cEngine_GetGameTime()));
 +	}
 +
++	// BunkerVR: whether a hand could really be at avTo, where it touches apTarget: by a clear line from the real head
++	// (the head itself on the body's side of every wall and door: the line to it from the game's body clear too), or
++	// by a level one from the game's body at that height (under a table, into a cupboard), or, given avOut (out of the
++	// thing's face there, towards the hand), from the head to gfVRReachFront out in front of it and on in (round a door's
++	// frame beside it); to gfVRReachShort short of it, apTarget's own parts aside (helper_bunkervr_reach.hps
++	// BunkerVR_LineClear: what stands in the way of the view stands in the hand's). The real hand goes wherever the
++	// controller is, through a shut door or a wall as well, and the drawn hand can be left beyond a door (VRHandPress
++	// lets it go); so nothing beyond one is pressed, slid or taken (a door's bolt, a button, a pick-up). A hand through
++	// a door puts the place in front on its far side too, or in the door. True while the real head is not known.
++	bool VRCanReach(const cVector3f &in avTo, iLuxEntity@ apTarget, const cVector3f &in avOut)
++	{
++		if(mbVRHeadKnown == false || cScript_GetGlobalVarBool("BunkerVR_ReachCheckOff")) return true;
++		cLuxPlayer@ pPlayer = cLux_GetPlayer();
++		iCharacterBody@ pCharBody = pPlayer !is null ? pPlayer.GetCharacterBody() : null;
++		if(pCharBody is null) return true;
++		cVector3f vHead = m_mtxVRHead.GetTranslation();
++		cVector3f vBody = pCharBody.GetPosition();
++		double fNow = cEngine_GetGameTime();
++		if(fNow != mfVRReachHeadTime)
++		{
++			mfVRReachHeadTime = fNow;
++			mbVRReachHeadClear = BunkerVR_LineClear(cVector3f(vBody.x, vHead.y, vBody.z), vHead, 0.0f, null);
++		}
++		if(mbVRReachHeadClear && BunkerVR_LineClear(vHead, avTo, gfVRReachShort, apTarget)) return true;
++		if(BunkerVR_LineClear(cVector3f(vBody.x, avTo.y, vBody.z), avTo, gfVRReachShort, apTarget)) return true;
++		if(mbVRReachHeadClear == false || avOut.Length() < 0.5f) return false;
++		cVector3f vFront = avTo + avOut * gfVRReachFront;
++		return BunkerVR_LineClear(vHead, vFront, 0.0f, null) && BunkerVR_LineClear(vFront, avTo, gfVRReachShort, apTarget);
++	}
++
++	// BunkerVR: a thing a hand did nothing with because no way to it was found (VRCanReach), in the log (the first 40).
++	void VRNoteNotReached(int alHand, iLuxEntity@ apThing, const tString &in asWhat)
++	{
++		if(mlVRReachLogs >= 40) return;
++		mlVRReachLogs++;
++		Log("BunkerVR: the " + (alHand == 0 ? "left" : "right") + " hand " + asWhat + " " + (apThing !is null ? apThing.GetName() : "?") +
++			" from beyond a wall or a shut door: nothing done (no way to it from the head, nor from the body)\n");
++	}
++
 +	// BunkerVR: buttons pushed in by a hand (such as the safe room's door
 +	// locks). The bunker's door locks, buttons, switches and the power plant's
 +	// control board buttons are the game's simple-press moving buttons
@@ -3169,6 +3858,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		tID idButton = tID_Invalid;
 +		tID idButtonBody = tID_Invalid;
 +		cVector3f vSpot = vPalm;
++		cVector3f vSpotOut = cVector3f(0.0f); // (out of the button's face there, the side the hand is on)
 +		iCollideShape@ pPalmBall = null;
 +		iCollideShape@ pFingerBall = null;
 +		for(uint i = 0; i < mvVRButtonList.length(); ++i)
@@ -3206,6 +3896,8 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +						idButton = pButton.GetID();
 +						idButtonBody = pBody.GetID();
 +						vSpot = data.GetPoint(p).mvPoint;
++						vSpotOut = data.GetPoint(p).mvNormal;
++						if(cMath_Vector3Dot(vSpotOut, vBall - vSpot) < 0.0f) vSpotOut = vSpotOut * -1.0f;
 +					}
 +				}
 +			}
@@ -3287,6 +3979,13 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			iCharacterBody@ pCharBody = pPlayer.GetCharacterBody();
 +			if(pCharBody is null || cMath_Abs(pCharBody.GetMoveSpeed(eCharDir_Forward)) + cMath_Abs(pCharBody.GetMoveSpeed(eCharDir_Right)) > gfVRLockStill) return;
 +			mbVRPushReady[alHand] = false;
++			iLuxEntity@ pLockTouched = cLux_ID_Entity(idLock);
++			if(VRCanReach(vTip, pLockTouched, cVector3f(0.0f)) == false)
++			{
++				VRBuzzHand(alHand, 0.03f, 0.3f); // (the refused tap)
++				VRNoteNotReached(alHand, pLockTouched, "touches the number lock");
++				return;
++			}
 +			cScript_SetGlobalArgID(0, idLock);
 +			cScript_SetGlobalArgID(1, idLockBody);
 +			cScript_SetGlobalArgVector3f(2, vTip);
@@ -3306,8 +4005,16 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		if(fDepth < gfVRPushDepth || mbVRPushReady[alHand] == false || idButton == tID_Invalid) return;
 +
 +		// Pushed in: pressed, as the game's interaction would (once; then
-+		// out again first).
++		// out again first). Not from beyond a wall or a shut door: a bolt is
++		// slid only from its own side.
 +		mbVRPushReady[alHand] = false;
++		iLuxEntity@ pToPush = cLux_ID_Entity(idButton);
++		if(VRCanReach(vSpot, pToPush, vSpotOut) == false)
++		{
++			VRBuzzHand(alHand, 0.03f, 0.3f); // (the refused tap)
++			VRNoteNotReached(alHand, pToPush, "pushes");
++			return;
++		}
 +		cScript_SetGlobalArgID(0, idButton);
 +		cScript_SetGlobalArgID(1, idButtonBody);
 +		cScript_SetGlobalArgVector3f(2, vSpot);
@@ -3398,8 +4105,11 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			{
 +				array<iLuxEntity@> vItems;
 +				pMap.GetEntityArray("*", eLuxEntityType_Prop, lKind == 0 ? "cScrPropPickup" : (lKind == 1 ? "cScrPropReadable" : "cScrPropReadableDogTag"), vItems);
++				// (Not the things the mod makes for the hands, named "vr_": the medkit's and the bandage's parts are
++				// taken by their own steps, never as pick-ups, and the medkit's copies, with no body of their own and a
++				// drawn box over a metre wide, cost each hand a look through the stand-ins every frame.)
 +				for(uint i = 0; i < vItems.length(); ++i)
-+					if(vItems[i] !is null) mvVRPickupList.push_back(vItems[i].GetID());
++					if(vItems[i] !is null && cString_GetFirstStringPos(vItems[i].GetName(), "vr_") != 0) mvVRPickupList.push_back(vItems[i].GetID());
 +			}
 +			mvVRStandInList.resize(0);
 +			pMap.GetEntityArrayID("*", eLuxEntityType_Area, "cScrAreaInteractAux", mvVRStandInList);
@@ -3850,6 +4560,30 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +				mvVRNearLogged[alHand] = idAreaEntity;
 +			}
 +		}
++		// Nothing beyond a wall or a shut door (VRCanReach: the drawn hand can be left past a door), looked for again as
++		// what is touched changes and every gfVRReachRecheck meanwhile. (What the hand holds is its own; a door may be
++		// taken wherever its leaf is touched, its handle by its frame too: taken, it moves only as the game lets it,
++		// bolted or locked not at all; and a ladder by any rung, the hand reaching past one or up through its hatch.)
++		if(abHolds == false && idTouchEntity != tID_Invalid)
++		{
++			float fReachNow = float(cEngine_GetGameTime());
++			if(idTouchEntity != mvVRReachEntity[alHand] || fReachNow - mvVRReachTime[alHand] > gfVRReachRecheck || fReachNow < mvVRReachTime[alHand])
++			{
++				iLuxEntity@ pTouchedNow = cLux_ID_Entity(idTouchEntity);
++				bool bDoor = pTouchedNow !is null && pMap.GetEntityByName(pTouchedNow.GetName(), eLuxEntityType_Prop, "cScrPropSwingDoor") !is null;
++				bool bLadder = mvVRLadderAreas.find(idTouchEntity) >= 0;
++				bool bOk = bDoor || bLadder || VRCanReach(vSpot, pTouchedNow, cVector3f(0.0f));
++				if(bOk == false && (mvVRReachOk[alHand] || idTouchEntity != mvVRReachEntity[alHand])) VRNoteNotReached(alHand, pTouchedNow, "touches");
++				mvVRReachEntity[alHand] = idTouchEntity;
++				mvVRReachTime[alHand] = fReachNow;
++				mvVRReachOk[alHand] = bOk;
++			}
++			if(mvVRReachOk[alHand] == false)
++			{
++				idTouchEntity = tID_Invalid;
++				idTouchBody = tID_Invalid;
++			}
++		}
 +		VRTimeMark(7126); // (timing: reporting what was found, and the ticks, to 7127)
 +		tString sHand = alHand == 0 ? "0" : "1";
 +		cScript_SetGlobalVarID("BunkerVR_TouchEntity" + sHand, idTouchEntity);
@@ -4219,6 +4953,266 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		return vAt - vPalm;
 +	}
 +
++
++	// BunkerVR: a gun held ready in the right hand stops at walls, floors and the world's other solid parts (anything
++	// that does not move: fixed tables and shelves too), as an empty hand does (VRHandBlock, whose steps and checks
++	// these are): a ball round its muzzle (gfVRGunTipRadius) and one round its barrel further back (gfVRGunMidRadius,
++	// gfVRGunMidBack: the shotgun's more), walked from where the gun was drawn last towards where the real hand holds it,
++	// gfVRHandStep at a time, each step pushed out of the world's solid parts or not taken. The hand, and the gun with
++	// it, is drawn held back by as much (the returned shift, as VRHandBlock's). Doors and loose things are left to the
++	// gun's own press and knocks (VRHandPress from the muzzle; PlayerBodyHandler.hps VRPushWithGun): stopped at a bottle,
++	// a swing would never knock it. A real hand free again well away and in sight, or held back beyond an arm's reach
++	// for two seconds, has the gun at once (as the hand's). A buzz as the gun comes up against something. abOn: a gun
++	// held ready, its muzzle known, not open (otherwise nothing is held back, and it starts afresh next time).
++	cVector3f VRGunBlock(const cMatrixf &in a_mtxPalm, float afScale, bool abOn)
++	{
++		cLuxMap@ pMap = cLux_GetCurrentMap();
++		iPhysicsWorld@ pPhysics = pMap !is null ? pMap.GetPhysicsWorld() : null;
++		if(abOn == false || pPhysics is null || mfVRArmStep < 0.0001f)
++		{
++			if(mbVRGunBlockKnown || mbVRGunBlockTouching)
++			{
++				cScript_SetGlobalVarString("BunkerVR_GunBlockSay", "off (no gun held ready, or the revolver open)");
++				if(mbVRGunBlockTouching) VRGunBlockNote("off while touching (no gun held ready, its muzzle not known, or the revolver open)");
++			}
++			mbVRGunBlockKnown = false;
++			mbVRGunBlockTouching = false;
++			mfVRGunBlockOffFor += mfVRArmStep;
++			return cVector3f(0.0f);
++		}
++		cVector3f vMuzzle = cMath_MatrixMul(a_mtxPalm, mvVRMuzzleInPalm);
++		cVector3f vBarrel = cMath_Vector3Normalize(cMath_MatrixMul3x3(a_mtxPalm, mvVRBarrelInPalm));
++		cVector3f vToMid = vBarrel * -((mbVRShotgunInHand ? gfVRGunMidBackShotgun : gfVRGunMidBackRevolver) * afScale);
++		float fTipRadius = gfVRGunTipRadius * afScale;
++		float fMidRadius = gfVRGunMidRadius * afScale;
++
++		// (Its own two balls, kept as the hand's are while the map, its physics and the size are the same.)
++		if(mpVRGunTipBall !is null || mpVRGunMidBall !is null)
++		{
++			if(pMap !is mpVRGunBallMap || pPhysics !is mpVRGunBallPhysics)
++			{
++				@mpVRGunTipBall = null;
++				@mpVRGunMidBall = null;
++			}
++			else if(cMath_Abs(afScale - mfVRGunBallScale) > 0.0001f)
++			{
++				if(mpVRGunTipBall !is null) pPhysics.DestroyShape(mpVRGunTipBall);
++				if(mpVRGunMidBall !is null) pPhysics.DestroyShape(mpVRGunMidBall);
++				@mpVRGunTipBall = null;
++				@mpVRGunMidBall = null;
++			}
++		}
++		if(mpVRGunTipBall is null || mpVRGunMidBall is null)
++		{
++			@mpVRGunBallMap = pMap;
++			@mpVRGunBallPhysics = pPhysics;
++			mfVRGunBallScale = afScale;
++		}
++		if(mpVRGunTipBall is null) @mpVRGunTipBall = pPhysics.CreateSphereShape(cVector3f(fTipRadius, fTipRadius, fTipRadius), cMatrixf_Identity);
++		if(mpVRGunMidBall is null) @mpVRGunMidBall = pPhysics.CreateSphereShape(cVector3f(fMidRadius, fMidRadius, fMidRadius), cMatrixf_Identity);
++		if(mpVRGunTipBall is null || mpVRGunMidBall is null) return cVector3f(0.0f);
++
++		// Where the muzzle was drawn last frame (after a jump of the view, moved along with it). After a moment off (a gun
++		// put away and drawn, the revolver flicked open and shut), from where it was drawn last if that is near the real
++		// hand's, as the hand starts again from where it was drawn: started from the real hand's, a gun pressed through a
++		// thin wall would come out on its far side. Else, the first time, from the real hand's.
++		cVector3f vMove = vMuzzle - mvVRGunBlockMuzzleWas;
++		mvVRGunBlockMuzzleWas = vMuzzle;
++		cVector3f vFrom = vMuzzle;
++		if(mbVRGunBlockKnown) vFrom = mvVRGunBlockAt;
++		else if(mbVRGunBlockAtValid && mfVRGunBlockOffFor < gfVRGunResumeWithin && (mvVRGunBlockAt - vMuzzle).Length() < gfVRHandJumpBackMost) vFrom = mvVRGunBlockAt;
++		bool bGunJumped = false;
++		if(mbVRGunBlockKnown && vMove.Length() > gfVRHandJump)
++		{
++			bGunJumped = true;
++			vFrom = vFrom + vMove;
++			VRGunBlockNote("the hand jumped " + int(vMove.Length() * 100.0f + 0.5f) + " cm (the view moved): the gun moved along with it");
++		}
++		mfVRGunBlockOffFor = 0.0f;
++
++		// The player's own move this frame may be walked too, as for the hand.
++		cLuxPlayer@ pPlayer = cLux_GetPlayer();
++		cCamera@ pCam = pPlayer !is null ? pPlayer.GetCamera() : null;
++		cVector3f vCamNow = pCam !is null ? pCam.GetPosition() : mvVRGunBlockCamWas;
++		float fCarry = (vCamNow - mvVRGunBlockCamWas).Length();
++		mvVRGunBlockCamWas = vCamNow;
++		int lSteps = glVRHandSteps + (fCarry < gfVRHandJump ? cMath_CeilToInt(fCarry / gfVRHandStep) : 0);
++
++		// The world's solid parts near the way (none: nothing to check; VRHandWorldOut).
++		float fNear = cMath_Max(fTipRadius, fMidRadius) + vToMid.Length() + gfVRHandStep * float(lSteps) + 0.02f;
++		cVector3f vLow = cVector3f(cMath_Min(vFrom.x, vMuzzle.x) - fNear, cMath_Min(vFrom.y, vMuzzle.y) - fNear, cMath_Min(vFrom.z, vMuzzle.z) - fNear);
++		cVector3f vHigh = cVector3f(cMath_Max(vFrom.x, vMuzzle.x) + fNear, cMath_Max(vFrom.y, vMuzzle.y) + fNear, cMath_Max(vFrom.z, vMuzzle.z) + fNear);
++		array<iPhysicsBody@> vWorldNear;
++		pPhysics.GetBodiesInAABB(vLow, vHigh, false, true, vWorldNear);
++		mbVRWorldNear = vWorldNear.length() > 0;
++
++		// The loose things near that way: they stop the gun as they stop a hand (VRHandStepOk: not into one, nor deeper into
++		// one it is in already), and it pushes what it is pressed against (below). Doors and other things on a hinge or a
++		// rail are left to the gun's press, held things to their holder (VRHandMayTouch).
++		array<iPhysicsBody@> vNearLoose;
++		pPhysics.GetBodiesInAABB(vLow, vHigh, true, false, vNearLoose);
++		array<iLuxEntity@> vSolid;
++		array<iPhysicsBody@> vLight;
++		for(uint i = 0; i < vNearLoose.length(); ++i)
++		{
++			iPhysicsBody@ pBody = vNearLoose[i];
++			if(VRHandMayTouch(pBody) == false) continue;
++			iLuxEntity@ pEntity = cLux_GetBodyEntity(pBody);
++			if(pEntity is null || VRIsOwnEntity(pEntity)) continue;
++			vSolid.insertLast(pEntity);
++			vLight.insertLast(pBody);
++		}
++
++		// Start in the clear; where it cannot be (drawn into a wall), nothing is held back until it can.
++		cVector3f vAt = VRHandMakeClear(pPhysics, mpVRGunTipBall, mpVRGunMidBall, vFrom, vToMid);
++		bool bTouched = mbVRClearPushed;
++		bool bTouchedLoose = false;
++		if(mbVRClearOk == false)
++		{
++			cScript_SetGlobalVarString("BunkerVR_GunBlockSay", "not clear where it starts: nothing held back (the real hand's muzzle " + VRCmText(vMuzzle) + ")");
++			VRGunBlockNote("not clear where it starts (" + VRCmText(vFrom) + "): nothing held back until it is");
++			mbVRGunBlockKnown = false;
++			mbVRGunBlockAtValid = false;
++			mbVRGunBlockTouching = false;
++			return cVector3f(0.0f);
++		}
++		// Steps towards where the real hand has the muzzle.
++		for(int i = 0; i < lSteps; ++i)
++		{
++			cVector3f vLeft = vMuzzle - vAt;
++			float fLeft = vLeft.Length();
++			if(fLeft < 0.0005f) break;
++			cVector3f vTry = VRHandMakeClear(pPhysics, mpVRGunTipBall, mpVRGunMidBall, vAt + vLeft * (cMath_Min(fLeft, gfVRHandStep) / fLeft), vToMid);
++			if(mbVRClearOk == false)
++			{
++				bTouched = true;
++				break;
++			}
++			if(mbVRClearPushed) bTouched = true;
++			// Into a loose thing, or deeper into one it is in already: back, first as near to it as the step allows (halved
++			// four times), then along each way as far as it will go, so the gun rests against it and slides along it.
++			if(vSolid.length() > 0 && VRHandStepOk(mpVRGunTipBall, mpVRGunMidBall, vAt, vTry, vToMid, vSolid, vLight, pMap) == false)
++			{
++				cVector3f vSlide = vAt;
++				cVector3f vFar = vTry;
++				for(int lHalf = 0; lHalf < 4; ++lHalf)
++				{
++					cVector3f vMid = (vSlide + vFar) * 0.5f;
++					if(VRHandStepOk(mpVRGunTipBall, mpVRGunMidBall, vAt, vMid, vToMid, vSolid, vLight, pMap) &&
++						VRHandWorldOut(pPhysics, mpVRGunTipBall, vMid).Length() < gfVRHandClear) vSlide = vMid;
++					else vFar = vMid;
++				}
++				for(int lAxis = 0; lAxis < 3; ++lAxis)
++				{
++					cVector3f vNext = vSlide;
++					if(lAxis == 0) vNext.x = vTry.x;
++					else if(lAxis == 1) vNext.y = vTry.y;
++					else vNext.z = vTry.z;
++					if(VRHandStepOk(mpVRGunTipBall, mpVRGunMidBall, vSlide, vNext, vToMid, vSolid, vLight, pMap) &&
++						VRHandWorldOut(pPhysics, mpVRGunTipBall, vNext).Length() < gfVRHandClear) vSlide = vNext;
++				}
++				vTry = vSlide;
++				bTouched = true;
++				bTouchedLoose = true;
++			}
++			if((vTry - vAt).Length() < 0.0005f) break;
++			vAt = vTry;
++		}
++		// Pushing loose things as a hand does (VRHandBlock): what the gun is pressed against, the way it goes (the real
++		// hand's way while it moves, else the way it is pressed in), sped up towards the real hand's speed plus a little for
++		// how far it is pressed in, with a hand's strength; a heavy thing no faster than a hand holding it drags it. The
++		// arm pushes through the gun: a can goes along with it, a crate hardly moves and the gun stops at it. (Its first
++		// touch is also the gun's own knock: PlayerBodyHandler.hps VRPushWithGun.) Not after a jump of the view.
++		mfVRGunPushBuzzWait -= mfVRArmStep;
++		cVector3f vPress = vMuzzle - vAt;
++		float fPress = vPress.Length();
++		cVector3f vGunSpeed = vMove * (1.0f / mfVRArmStep);
++		float fGunSpeed = vGunSpeed.Length();
++		cVector3f vPushWay = cVector3f(0.0f);
++		if(fGunSpeed > 0.05f) vPushWay = vGunSpeed * (1.0f / fGunSpeed);
++		else if(fPress > 0.002f) vPushWay = vPress * (1.0f / fPress);
++		if(bGunJumped == false && vLight.length() > 0 && vPushWay.Length() > 0.5f && fGunSpeed < gfVRGunPushSpeedMost)
++		{
++			float fAlong = cMath_Max(cMath_Vector3Dot(vGunSpeed, vPushWay), 0.0f);
++			float fPressAlong = cMath_Max(cMath_Vector3Dot(vPress, vPushWay), 0.0f);
++			float fWant = cMath_Min(fAlong + fPressAlong * gfVRHandPressRate, gfVRHandMaxPushSpeed);
++			cVector3f vIn = vAt + vPushWay * cMath_Max(gfVRHandPushReach, cMath_Min(fPressAlong, 0.01f));
++			cMatrixf mtxTipIn = cMath_MatrixTranslate(vIn);
++			cMatrixf mtxMidIn = cMath_MatrixTranslate(vIn + vToMid);
++			for(uint i = 0; i < vLight.length(); ++i)
++			{
++				iPhysicsBody@ pBody = vLight[i];
++				bool bTipIn = vSolid[i].CheckShapeCollision(mpVRGunTipBall, mtxTipIn, pMap);
++				bool bMidIn = bTipIn == false && vSolid[i].CheckShapeCollision(mpVRGunMidBall, mtxMidIn, pMap);
++				if(bTipIn == false && bMidIn == false) continue;
++				cVector3f vBall = bTipIn ? vIn : vIn + vToMid;
++				if(cMath_Vector3Dot(vPushWay, pBody.GetBoundingVolume().GetWorldCenter() - vBall) <= 0.0f) continue; // (going away from it)
++				cVector3f vPoint = vBall + vPushWay * (bTipIn ? fTipRadius : fMidRadius);
++				float fAlready = cMath_Vector3Dot(pBody.GetVelocityAtPosition(vPoint), vPushWay);
++				float fWantHere = fWant;
++				if(pBody.GetMass() >= gfVRHandHeavyMass) fWantHere = cMath_Min(fWant, BunkerVR_PushTopSpeed(pBody.GetMass()));
++				if(fAlready >= fWantHere) continue;
++				float fMost = cMath_Min(gfVRHandPushForce, gfVRHandPushAccel * pBody.GetMass()) * mfVRArmStep;
++				float fImpulse = cMath_Min((fWantHere - fAlready) * pBody.GetMass(), fMost);
++				pBody.Enable();
++				pBody.AddImpulseAtPosition(vPushWay * fImpulse, vPoint);
++				mlVRGunPushes++;
++				if(mfVRGunPushBuzzWait <= 0.0f && fWantHere > 0.3f)
++				{
++					VRBuzzHand(1, 0.02f, 0.25f);
++					mfVRGunPushBuzzWait = 0.25f;
++					VRGunBlockNote("pushes " + vSolid[i].GetName() + " (" + int(pBody.GetMass() * 10.0f + 0.5f) / 10.0f + " kg) at " + int(fWantHere * 100.0f + 0.5f) + " cm/s, as a hand does");
++				}
++			}
++		}
++
++		// The real hand free again well away and in sight: the gun goes to it at once.
++		float fBack = (vMuzzle - vAt).Length();
++		if(fBack > gfVRHandReturnFar && VRPalmInSight(vMuzzle))
++		{
++			VRHandMakeClear(pPhysics, mpVRGunTipBall, mpVRGunMidBall, vMuzzle, vToMid);
++			if(mbVRClearOk && mbVRClearPushed == false)
++			{
++				VRGunBlockNote("free again " + int(fBack * 100.0f + 0.5f) + " cm away: the gun goes to the hand");
++				vAt = vMuzzle;
++				bTouched = false;
++			}
++		}
++		// Held back beyond an arm's reach and the gun's length for two seconds: started again at the real hand.
++		fBack = (vMuzzle - vAt).Length();
++		if(fBack > gfVRHandLost + gfVRGunLostMore) mfVRGunBlockStuck += mfVRArmStep;
++		else mfVRGunBlockStuck = 0.0f;
++		if(mfVRGunBlockStuck > 2.0f)
++		{
++			VRGunBlockNote("held back " + int(fBack * 100.0f + 0.5f) + " cm for two seconds: started again at the hand");
++			vAt = vMuzzle;
++			mfVRGunBlockStuck = 0.0f;
++		}
++		// A buzz as it comes up against something, after touching nothing for a moment.
++		if(bTouched && mbVRGunBlockTouching == false && mfVRGunBlockFree >= gfVRHandBuzzGap)
++		{
++			VRBuzzHand(1, 0.03f, 0.45f);
++			VRGunBlockNote((bTouchedLoose ? "stops at a loose thing (pushing it as a hand does)" : "stops at the world's solid parts (a wall, the floor)") + ", the muzzle at " + VRCmText(vAt));
++		}
++		if(bTouched) mfVRGunBlockFree = 0.0f;
++		else mfVRGunBlockFree += mfVRArmStep;
++		mbVRGunBlockTouching = bTouched;
++		mvVRGunBlockAt = vAt;
++		mbVRGunBlockKnown = true;
++		mbVRGunBlockAtValid = true;
++		// (For the body script's test command 126: how the gun stands against the world.)
++		cScript_SetGlobalVarString("BunkerVR_GunBlockSay", "touching " + (bTouched ? (bTouchedLoose ? "yes (a loose thing)" : "yes") : "no") + ", pushes " + mlVRGunPushes + ", the real hand's muzzle " + VRCmText(vMuzzle) +
++								   ", drawn at " + VRCmText(vAt));
++		return vAt - vMuzzle;
++	}
++
++	// BunkerVR: the gun's stops into the mod's log ("SCRIPT SAYS: gun block: ...", the first 40).
++	void VRGunBlockNote(const tString &in asText)
++	{
++		if(mlVRGunBlockNotes >= 40) return;
++		mlVRGunBlockNotes++;
++		cVR_Say("gun block: " + asText);
++	}
 +
 +	// Pushes the balls at avAt (the palm's, and the fingers' at avAt +
 +	// avToFingers) out of the world's solid parts, up to four times (in a
@@ -5555,6 +6549,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			mbVRBarrelKnown = false;
 +			mbVRForeEndKnown = false;
 +			mbVRGunUpKnown = false;
++			mbVRMuzzleKnown = false;
 +			return;
 +		}
 +		
@@ -5573,6 +6568,12 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			iLuxEntity@ pGun = cLux_ID_Entity(mvSocketAttachments[i].m_idEntity);
 +			if(pGun is null) continue;
 +			
++			// For gfVRGunShotHold after the game fires it (its aiming state says when: BunkerVR_GunShotTime), nothing is
++			// measured: the game's recoil tips the gun about in the hand, and measuring the kick would turn the hand to chase it,
++			// and the gun's stop at a wall with it (pressed to a wall and fired, it shook into the wall until the shot was over).
++			float fSinceShot = float(cEngine_GetGameTime()) - cScript_GetGlobalVarFloat("BunkerVR_GunShotTime");
++			if(fSinceShot >= 0.0f && fSinceShot < gfVRGunShotHold) return;
++			
 +			// The game fires its bullets from this part of the gun, along its Z direction.
 +			iPhysicsBody@ pMuzzle = pGun.GetBodyFromName("Body_BulletStart");
 +			if(pMuzzle is null) continue;
@@ -5586,6 +6587,24 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			if(mbVRBarrelKnown)	mvVRBarrelInHand = cMath_Vector3Normalize(mvVRBarrelInHand * 0.8f + vInHand * 0.2f);
 +			else				mvVRBarrelInHand = vInHand;
 +			mbVRBarrelKnown = true;
++			
++			// Its muzzle, as the right palm placed this frame sees it (m_mtxVRPalmRight): the place the gun
++			// presses doors from (UpdateVRArm's VRHandPress). Taken over gently too.
++			cVector3f vMuzzleInPalm = cMath_MatrixMul(cMath_MatrixInverse(m_mtxVRPalmRight), pMuzzle.GetWorldMatrix().GetTranslation());
++			// (And the barrel's way there, for the gun's stop at walls: VRGunBlock.)
++			cVector3f vBarrelInPalm = cMath_Vector3Normalize(cMath_MatrixMul3x3(cMath_MatrixInverse(m_mtxVRPalmRight), vBarrel));
++			if(mbVRMuzzleKnown)
++			{
++				mvVRMuzzleInPalm = mvVRMuzzleInPalm * 0.8f + vMuzzleInPalm * 0.2f;
++				mvVRBarrelInPalm = cMath_Vector3Normalize(mvVRBarrelInPalm * 0.8f + vBarrelInPalm * 0.2f);
++			}
++			else
++			{
++				mvVRMuzzleInPalm = vMuzzleInPalm;
++				mvVRBarrelInPalm = vBarrelInPalm;
++				if(mlVRMuzzleNotes < 20) { mlVRMuzzleNotes++; cVR_Say("gun: its muzzle found " + VRCmText(vMuzzleInPalm) + " cm from the right palm (its own axes)"); }
++			}
++			mbVRMuzzleKnown = true;
 +			
 +			// The shotgun: where its fore-end's middle lies in the
 +			// hand (at rest, whatever the pump is doing), for aiming it through
@@ -6355,6 +7374,16 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		cBoneState@ pWrist = VRArmBone(apMesh, abLeft, 9);
 +		cBoneState@ pPalm = VRArmBone(apMesh, abLeft, 10);
 +		if(pShoulder is null || pElbow is null || pWrist is null || pPalm is null) return;
++		// (Bent again at the same moment from the same numbers, the arm still as that left it: the very same bones,
++		// so left as they are: VRArmAsLeft.)
++		if(VRArmAsLeft(apMesh, abLeft, a_mtxPalm, afArmScale, afCurl, alFingerMode, avFingers, abOwnPose, abPalmAsEmpty))
++		{
++			// (How far short of its hand it is, told again: UpdateVRArms sets it to nothing before each bending, and the
++			// body's handler leans the body into a reach by it.)
++			cScript_SetGlobalVarVector3f(abLeft ? "BunkerVR_ReachShortLeft" : "BunkerVR_ReachShortRight", mvVRArmLeftShort[abLeft ? 0 : 1]);
++			return;
++		}
++		mvVRArmLeftKnown[abLeft ? 0 : 1] = false; // (noted again only once bent all the way: VRArmNoteLeft)
 +		VRTimeMark(7106); // (timing: the pose kept and the reach, to 7107)
 +		
 +		// Whenever the arm as a whole has to be moved (to stay under the
@@ -6462,6 +7491,10 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		cVector3f vWrist = pWrist.GetWorldPosition();
 +		cMatrixf mtxWristWas = pWrist.GetWorldMatrix();
 +		cVector3f vPalmInHand = cMath_MatrixMul(cMath_MatrixInverse(mtxWristWas), pPalm.GetWorldPosition()); // the palm's place within the hand bone
++		// (A hand holding a ledge is put by its middle finger's knuckle instead, its place within the hand bone:
++		// VRLedgeKnuckleAt, below.)
++		cBoneState@ pVRLedgeKnuckle = mvVRLedgeHandOn[abLeft ? 0 : 1] ? VRFingerBone(apMesh, abLeft, 1, 2) : null;
++		cVector3f vVRKnuckleInHand = pVRLedgeKnuckle !is null ? cMath_MatrixMul(cMath_MatrixInverse(mtxWristWas), pVRLedgeKnuckle.GetWorldPosition()) : cVector3f(0.0f);
 +		// That place is where the game hangs held things (the socket), and
 +		// each thing's own animation moves it about in the hand: holding the
 +		// empty bottle, 13 cm from where it is with the hand empty, so a
@@ -6638,6 +7671,8 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		
 +		// Where the wrist must be for the middle of the palm to sit on the controller's grip.
 +		cVector3f vTarget = vPalmPos - cMath_MatrixMul3x3(mtxHand, vPalmInHand);
++		// (A hand holding a ledge: for its middle knuckle to sit on the edge's corner, wherever the real hand is.)
++		if(pVRLedgeKnuckle !is null) vTarget = VRLedgeKnuckleAt(abLeft ? 0 : 1) - cMath_MatrixMul3x3(mtxHand, vVRKnuckleInHand);
 +		
 +		/////////////////////////////
 +		// Bend the arm so the wrist reaches that spot.
@@ -6738,6 +7773,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		}
 +		if(abLeft)	cScript_SetGlobalVarVector3f("BunkerVR_ReachShortLeft", vShortBy);
 +		else		cScript_SetGlobalVarVector3f("BunkerVR_ReachShortRight", vShortBy);
++		mvVRArmLeftShort[abLeft ? 0 : 1] = vShortBy; // (told again when the arm is kept as bent: VRArmAsLeft)
 +		// Nor is the hand let nearer the shoulder than a third of the arm's
 +		// length: with the gun held up to the face the arm would fold right
 +		// up, elbow and upper arm in front of the eyes. The
@@ -7036,7 +8072,12 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		// (Empty hands are posed finger by finger from the controller's sensors;
 +		// a hand with a pose of its own from that pose.)
 +		cVector3f vVRThumbSide = cMath_Vector3Normalize(cMath_MatrixMul3x3(mtxHand, cVector3f(0.0f, 0.0f, fSide)));
-+		if(abOwnPose)
++		if(pVRLedgeKnuckle !is null)
++		{
++			VRLedgeFingers(apMesh, abLeft, vFingersWanted, vHandBackWanted * -1.0f, vVRThumbSide);
++			VRLedgeHandNote(apMesh, abLeft);
++		}
++		else if(abOwnPose)
 +			UpdateVRFingersFull(apMesh, abLeft, abLeft ? 0 : 1, vFingersWanted, vHandBackWanted * -1.0f, vVRThumbSide);
 +		else if(alFingerMode == 1)
 +			UpdateVRFingersPosed(apMesh, abLeft, avFingers, vFingersWanted, vHandBackWanted * -1.0f, vVRThumbSide);
@@ -7072,6 +8113,113 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +										 cMath_MatrixMul3x3(mtxWristNow, cVector3f(0.0f, 1.0f, 0.0f)).Length(),
 +										 cMath_MatrixMul3x3(mtxWristNow, cVector3f(0.0f, 0.0f, 1.0f)).Length()));
 +		}
++		VRArmNoteLeft(apMesh, abLeft, a_mtxPalm, afArmScale, afCurl, alFingerMode, avFingers, abOwnPose, abPalmAsEmpty);
++	}
++
++	// BunkerVR: is an arm still exactly as its last bending left it, to be bent again straight after from the same? The
++	// arms are bent twice a frame (at the animation update, and again once the camera is placed: _Global_VRUpdateArms),
++	// and standing still the second finds everything as the first did: the same palm to reach (to gfVRArmKeepMove and
++	// gfVRArmKeepTurn), the same numbers for the hand, the collar bone where it was in the world (the body not moved or
++	// turned under it), and every bone of the arm's chain (the collar bone to the palm) as that bending left it (nothing
++	// else has moved one since: the revolver held as aimed does, VRSteadyGunHand, and the arms coming back after a
++	// knockdown). Then bending it again would give the same bones. The game's clock moves on a step between the two
++	// (at most gfVRArmKeepSince): what glides by it (the elbow's side) moves on at the next frame's first bending by all
++	// the time since, so it only waits that frame. Never on a fresh pose (what is learned from the animation's pose is
++	// learned there), with the shotgun in the hand (its kick moves the hand by the time since the shot), nor while the
++	// mod asks for the arms' notes.
++	bool VRArmAsLeft(cMeshEntity@ apMesh, bool abLeft, const cMatrixf &in a_mtxPalm, float afArmScale, float afCurl, int alFingerMode,
++					 const cVector3f &in avFingers, bool abOwnPose, bool abPalmAsEmpty)
++	{
++		VRArmKeepReady();
++		int lArm = abLeft ? 0 : 1;
++		if(mbVRFreshPose || mbVRArmNote || mvVRArmLeftKnown[lArm] == false || cScript_GetGlobalVarBool("BunkerVR_ArmKeepOff")) return false;
++		double fSince = cEngine_GetGameTime() - mvVRArmLeftTime[lArm];
++		if(fSince < 0.0 || fSince > gfVRArmKeepSince) return false;
++		if(mbVRShotgunInHand) return false; // (its kick moves the hand by the time since the shot)
++		cVector3f vNumbers = cVector3f(afArmScale, afCurl, float(alFingerMode * 4 + (abOwnPose ? 2 : 0) + (abPalmAsEmpty ? 1 : 0)));
++		if((vNumbers - mvVRArmLeftNumbers[lArm]).Length() > 0.00001f || (avFingers - mvVRArmLeftFingers[lArm]).Length() > 0.00001f) return false;
++		if(VRMatrixNear(a_mtxPalm, mvVRArmLeftPalm[lArm], gfVRArmKeepMove, gfVRArmKeepTurn) == false) return false;
++		cBoneState@ pRoot = VRArmBone(apMesh, abLeft, 0);
++		if(pRoot is null || VRMatrixNear(pRoot.GetWorldMatrix(), mvVRArmLeftRoot[lArm], gfVRArmKeepMove, gfVRArmKeepTurn) == false) return false;
++		for(int i = 0; i <= 10; ++i)
++		{
++			cBoneState@ pBone = VRArmBone(apMesh, abLeft, i);
++			if(pBone is null) continue;
++			if(VRMatrixSame(pBone.GetLocalMatrix(), mvVRArmLeftChain[lArm * 11 + i], 0.000001f) == false) return false;
++		}
++		if(mbVRArmKeptLogged == false)
++		{
++			mbVRArmKeptLogged = true;
++			Log("BunkerVR: an arm kept as bent, not bent again from the same numbers straight after (the " + (abLeft ? "left" : "right") + " arm)\n");
++		}
++		return true;
++	}
++
++	// BunkerVR: notes how an arm was just bent, and from what (see VRArmAsLeft).
++	void VRArmNoteLeft(cMeshEntity@ apMesh, bool abLeft, const cMatrixf &in a_mtxPalm, float afArmScale, float afCurl, int alFingerMode,
++					   const cVector3f &in avFingers, bool abOwnPose, bool abPalmAsEmpty)
++	{
++		VRArmKeepReady();
++		int lArm = abLeft ? 0 : 1;
++		cBoneState@ pRoot = VRArmBone(apMesh, abLeft, 0);
++		if(pRoot is null)
++		{
++			mvVRArmLeftKnown[lArm] = false;
++			return;
++		}
++		mvVRArmLeftTime[lArm] = cEngine_GetGameTime();
++		mvVRArmLeftNumbers[lArm] = cVector3f(afArmScale, afCurl, float(alFingerMode * 4 + (abOwnPose ? 2 : 0) + (abPalmAsEmpty ? 1 : 0)));
++		mvVRArmLeftFingers[lArm] = avFingers;
++		mvVRArmLeftPalm[lArm] = a_mtxPalm;
++		mvVRArmLeftRoot[lArm] = pRoot.GetWorldMatrix();
++		for(int i = 0; i <= 10; ++i)
++		{
++			cBoneState@ pBone = VRArmBone(apMesh, abLeft, i);
++			mvVRArmLeftChain[lArm * 11 + i] = pBone !is null ? pBone.GetLocalMatrix() : cMatrixf_Identity;
++		}
++		mvVRArmLeftKnown[lArm] = true;
++	}
++
++	// BunkerVR: the arms' last bendings' notes (VRArmAsLeft), made when first wanted.
++	void VRArmKeepReady()
++	{
++		if(mvVRArmLeftKnown.length() >= 2) return;
++		mvVRArmLeftKnown.resize(2);
++		mvVRArmLeftTime.resize(2);
++		mvVRArmLeftNumbers.resize(2);
++		mvVRArmLeftFingers.resize(2);
++		mvVRArmLeftPalm.resize(2);
++		mvVRArmLeftRoot.resize(2);
++		mvVRArmLeftShort.resize(2);
++		mvVRArmLeftChain.resize(22);
++		for(int i = 0; i < 2; ++i) mvVRArmLeftKnown[i] = false;
++	}
++
++	// BunkerVR: two places and turns within afMove (meters) and afTurn (each of the axes' rows, as unit lengths: a bone's
++	// world matrix carries the skeleton's scale, a hundredth, and the body's) of each other.
++	bool VRMatrixNear(const cMatrixf &in a_mtxA, const cMatrixf &in a_mtxB, float afMove, float afTurn)
++	{
++		if((a_mtxA.GetTranslation() - a_mtxB.GetTranslation()).Length() > afMove) return false;
++		return VRRowNear(a_mtxA.GetRight(), a_mtxB.GetRight(), afTurn) && VRRowNear(a_mtxA.GetUp(), a_mtxB.GetUp(), afTurn) &&
++			   VRRowNear(a_mtxA.GetForward(), a_mtxB.GetForward(), afTurn);
++	}
++
++	// BunkerVR: two rows of matrices the same length and way to within afTurn of their length (VRMatrixNear).
++	bool VRRowNear(const cVector3f &in avA, const cVector3f &in avB, float afTurn)
++	{
++		float fLength = cMath_Max(avA.Length(), avB.Length());
++		if(fLength < 0.0000001f) return true;
++		return (avA - avB).Length() <= afTurn * fLength;
++	}
++
++	// BunkerVR: two matrices with each of their rows (the place and the axes) within afMost of each other, as numbers:
++	// for VRArmAsLeft's chain of bones, where all that matters is whether anything else has set one since (cheaper than
++	// VRMatrixNear, and run on every bone of both arms).
++	bool VRMatrixSame(const cMatrixf &in a_mtxA, const cMatrixf &in a_mtxB, float afMost)
++	{
++		float fMost = afMost * afMost;
++		return (a_mtxA.GetTranslation() - a_mtxB.GetTranslation()).SqrLength() <= fMost && (a_mtxA.GetRight() - a_mtxB.GetRight()).SqrLength() <= fMost &&
++			   (a_mtxA.GetUp() - a_mtxB.GetUp()).SqrLength() <= fMost && (a_mtxA.GetForward() - a_mtxB.GetForward()).SqrLength() <= fMost;
 +	}
 +	
 +	//------------------------------------------------------------
@@ -7129,6 +8277,8 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		
 +		VRUpdateLampString();
 +		VRUpdateFlareInHand(); // (the flare in the right hand and its cord)
++		VRUpdateGrenadeInHand(); // (a grenade's pin and ring)
++		VRUpdateMolotovCloth(); // (the molotov's rag)
 +		VRUpdateGunBullet();
 +		VRMeasureGunBarrel();
 +		VRUpdateBandage();
@@ -7662,6 +8812,8 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		mfVRMedkitTime = fNow;
 +		cMeshEntity@ pBody = mBaseObj.GetMeshEntity();
 +		VRUpdateMedkitDrop(fStep);
++		VRMedkitPackPark(fStep); // (the game's own medkit recording kept ready at its cork while a medkit is carried)
++		VRMedkitPackUpdate(fStep); // (the game's own medkit recording, held and heard by the steps)
 +		mlVRMedkitCuePartWas = mlVRMedkitCuePart; // (the part to take next is set again below, by VRMedkitCue, only while wanted)
 +		mbVRMedkitCueNearWas = mbVRMedkitCueNear;
 +		mlVRMedkitCuePart = -1;
@@ -7680,7 +8832,12 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			mbVRMedkitDrunk = sItem != "" && VRMedkitAsk("_Global_VRMedkitDrunk");
 +			mbVRMedkitLeftWas = true;
 +			mbVRMedkitTriggerWas = true;
-+			if(sItem != "") VRMedkitNote("in the right hand" + (mbVRMedkitDrunk ? ", its bottle already drunk" : ""));
++			if(sItem != "")
++			{
++				mlVRMedkitNotes = 0; // (each medkit taken into the hand is told afresh)
++				mlVRSlowMakesLeft = 30;
++				VRMedkitNote("in the right hand" + (mbVRMedkitDrunk ? ", its bottle already drunk" : ""));
++			}
 +		}
 +		if(cScript_GetGlobalVarBool("BunkerVR_MedkitReportAsked"))
 +		{
@@ -7869,7 +9026,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +				if(bTriggerFresh == false) return;
 +				mbVRMedkitCorkOut = true;
 +				VRMedkitDrawOnly(pBottle, "m_bottle", "");
-+				VRMedkitSound("Cork", "player/tools/fuel/unscrew", 1.0f);
++				VRMedkitPackCork(); // (the game's own medkit recording's pop)
 +				VRBuzzHand(0, 0.05f, 0.7f);
 +				cVR_HintUsed("medkit_cork");
 +				VRMedkitNote("the left trigger pulled the bottle's cork");
@@ -7895,6 +9052,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +			cScript_RunGlobalFunc("State_UsingHealthItem", "", "_Global_VRMedkitDrink");
 +			mbVRMedkitDrunk = true;
 +			VRMedkitDrinkSound(false);
++			VRMedkitPackStop();
 +			VRBuzzHand(0, 0.12f, 0.8f);
 +			cVR_HintUsed("medkit_drink");
 +			VRMedkitNote("drunk: the first half of its healing (health " + VRMedkitHealth(fHealthWas) + " -> " + VRMedkitHealth(Player_GetHealth()) + ")");
@@ -8038,6 +9196,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		mvVRMedkitFlapFrom = cMath_MatrixMul(cMath_MatrixInverse(a_mtxBag), avPalm);
 +		mfVRMedkitOpenFrom = mfVRMedkitOpen;
 +		VRMedkitSound("Flap", "player/tools/medkit/ready/focus_start_1", 1.0f);
++		VRMedkitPackStart(mbVRMedkitCorkOut); // (the game's own medkit recording, silent until the cork)
 +		VRBuzzHand(0, 0.04f, 0.5f);
 +	}
 +
@@ -8088,6 +9247,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		m_idVRMedkitRoll = tID_Invalid;
 +		m_idVRMedkitBottle = tID_Invalid;
 +		VRMedkitDrinkSound(false);
++		if(mlVRMedkitPack >= 3) VRMedkitPackStop(); // (one still before the cork's pop is kept ready for the next opening)
 +		if(mlVRMedkitStep == 4) VRBandageHidePieces(0); // (the cloth from the arm to the roll: the bandage's update hides it only while a bandage's roll is there)
 +		if(mlVRMedkitStep == 4 && abUsed == false)
 +		{
@@ -8225,7 +9385,16 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		iLuxEntity@ pOld = apMap.GetEntityByName(asName);
 +		if(pOld !is null) apMap.DestroyEntity(pOld);
 +		apMap.ResetLatestEntity();
++		uint lStartMs = cSystem_GetApplicationTime();
 +		apMap.CreateEntity(asName, asFile, a_mtx, cVector3f(1.0f));
++		uint lTookMs = cSystem_GetApplicationTime() - lStartMs;
++		if(lTookMs >= 3 && mlVRSlowMakesLeft > 0)
++		{
++			// (A thing whose model is not loaded yet is loaded as it is made, waiting behind whatever the game is
++			// loading meanwhile: a stutter. The models are loaded with the level for that: VRPreloadMadeThings.)
++			mlVRSlowMakesLeft--;
++			cVR_Say("made " + asName + " (" + asFile + ") in " + lTookMs + " ms");
++		}
 +		iLuxEntity@ pMade = apMap.GetLatestEntity();
 +		if(pMade is null || pMade.GetName() != asName) return null;
 +		pMade.SetScriptableIsSaved(false);
@@ -8398,13 +9567,200 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		Sound_CreateAtEntity("BunkerVR_Medkit" + asName, asSound, "player", 0.0f, false, afVolume);
 +	}
 +
-+	// BunkerVR: the liquid heard while the bottle is drunk from (gsVRMedkitDrinkSound), stopped as it leaves the lips.
++	// BunkerVR: the drinking heard while the bottle is at the lips (the game's own medkit recording's drinking part:
++	// VRMedkitPackUpdate), held as it leaves them.
 +	void VRMedkitDrinkSound(bool abOn)
 +	{
-+		if(abOn == mbVRMedkitDrinkHeard) return;
 +		mbVRMedkitDrinkHeard = abOn;
-+		if(abOn) Sound_CreateAtEntity("BunkerVR_MedkitDrink", gsVRMedkitDrinkSound, "player", 0.1f, false, 0.8f);
-+		else Sound_Stop("BunkerVR_MedkitDrink", 0.2f);
++	}
++
++	// BunkerVR: the game's own medkit recording (gsVRMedkitPackSound), started silent (kept ready while a medkit is
++	// carried, VRMedkitPackPark, or as the flap is taken), on to where it is held before the drinking if the cork is
++	// out already. Not for a medkit already drunk from.
++	void VRMedkitPackStart(bool abCorkOut)
++	{
++		if(mbVRMedkitDrunk) return;
++		if(mlVRMedkitPack != 0)
++		{
++			// (Kept ready at the cork, for a bottle whose cork is out already: on, silent, to the drinking.)
++			if(abCorkOut && mlVRMedkitPack <= 2)
++			{
++				cSoundEntry@ pReady = VRMedkitPackEntry();
++				if(pReady !is null) pReady.SetPaused(false);
++				mlVRMedkitPack = 4;
++			}
++			return;
++		}
++		VRMedkitPackBegin(abCorkOut ? 4 : 1);
++	}
++
++	// BunkerVR: the recording started, silent, running to the step alStage holds at (1: the cork, 4: the drinking).
++	void VRMedkitPackBegin(int alStage)
++	{
++		Sound_CreateAtEntity("BunkerVR_MedkitPack", gsVRMedkitPackSound, "player", 0.0f, false, 1.0f);
++		mlVRMedkitPack = alStage;
++		mbVRMedkitPackCorkAsked = false;
++		mbVRMedkitPackRestarted = false;
++		mfVRMedkitPackWait = 0.0f;
++		mfVRMedkitPackHeldAt = 0.0f;
++		cSoundEntry@ pEntry = VRMedkitPackEntry();
++		if(pEntry !is null) pEntry.SetVolumeMul(0.0f);
++	}
++
++	void VRMedkitPackStop()
++	{
++		if(mlVRMedkitPack == 0) return;
++		mlVRMedkitPack = 0;
++		Sound_Stop("BunkerVR_MedkitPack", 0.2f);
++	}
++
++	// BunkerVR: the game's own medkit recording kept ready, silent and held just before its cork's pop, while a medkit
++	// is carried (in VR), so the pop is heard the moment the cork is pulled however quickly the hands get there: started
++	// as the flap was taken, it had not run its 3.6 s when a cork was pulled a second later, and nothing was heard.
++	// Looked at twice a second; not while a medkit is open (its use runs the recording); stopped once none is carried.
++	// (Whether the last medkit's bottle was drunk does not count here: that is told only for a medkit in the hand, and
++	// one kept ready costs nothing.)
++	void VRMedkitPackPark(float afStep)
++	{
++		mfVRMedkitParkWait -= afStep;
++		if(mfVRMedkitParkWait > 0.0f) return;
++		mfVRMedkitParkWait = 0.5f;
++		bool bCarried = cVR_Active() && (ItemType_IsInInventory("Medkit") || Item_GetHeldType(eItemHandlerHand_Right) == "Medkit");
++		if(bCarried == false)
++		{
++			if(mlVRMedkitStep == 0) VRMedkitPackStop();
++			return;
++		}
++		if(mlVRMedkitPack != 0 || mlVRMedkitStep != 0) return;
++		VRMedkitPackBegin(1);
++	}
++
++	// BunkerVR: the cork pulled: its pop heard from the recording (now if it is held there, or as soon as its silent run
++	// gets there, hurried).
++	void VRMedkitPackCork()
++	{
++		if(mlVRMedkitPack == 0) VRMedkitNote("the game's own medkit sound is not playing: the cork not heard");
++		mbVRMedkitPackCorkAsked = true;
++	}
++
++	cSoundEntry@ VRMedkitPackEntry()
++	{
++		cLuxMap@ pMap = cLux_GetCurrentMap();
++		cSoundEntity@ pSound = pMap !is null ? pMap.GetWorld().GetSoundEntity("BunkerVR_MedkitPack") : null;
++		return pSound !is null ? pSound.GetSoundEntry(true) : null;
++	}
++
++	// BunkerVR: the recording through the steps (mlVRMedkitPack): 1 silent to the cork, 2 held there, 3 the cork heard,
++	// 4 silent to the drinking, 5 held there, 6 the drinking heard (back to 5 as the bottle leaves the lips or the part
++	// ends). Silent, it runs at gfVRMedkitPackRush once the hands are ahead of it. A recording that ran on past where it
++	// was held (the game unpausing every sound after its menu) is started again and hurried back there. Gone for half a
++	// second: given up, with a note.
++	void VRMedkitPackUpdate(float afStep)
++	{
++		if(mlVRMedkitPack == 0) return;
++		cSoundEntry@ pEntry = VRMedkitPackEntry();
++		if(pEntry is null)
++		{
++			mfVRMedkitPackWait += afStep;
++			if(mfVRMedkitPackWait > 0.5f)
++			{
++				// (One kept ready goes with the level, or another of the game's own plays takes its place: kept ready
++				// again, VRMedkitPackPark.)
++				if(mlVRMedkitStep != 0) VRMedkitNote("the game's own medkit sound did not come: none heard");
++				mlVRMedkitPack = 0;
++			}
++			return;
++		}
++		mfVRMedkitPackWait = 0.0f;
++		float fAt = pEntry.GetElapsedTime();
++		// (Held, but going again: the game unpauses every sound as its menu closes. Held again at once, silent.)
++		if((mlVRMedkitPack == 2 || mlVRMedkitPack == 5) && pEntry.GetPaused() == false)
++		{
++			pEntry.SetVolumeMul(0.0f);
++			pEntry.SetPaused(true);
++		}
++		// (Held, it must not have run on: kept ready at the cork, a frame's run each time the game unpauses it adds up,
++		// so it is started again once it has gone 50 ms past where it was held, short of the pop at 3.7 s.)
++		if((mlVRMedkitPack == 2 && fAt > mfVRMedkitPackHeldAt + 0.05f) || (mlVRMedkitPack == 5 && fAt > gfVRMedkitPackDrinkEnd + 0.2f))
++		{
++			bool bDrink = mlVRMedkitPack == 5;
++			bool bAsked = mbVRMedkitPackCorkAsked;
++			Sound_Stop("BunkerVR_MedkitPack", 0.0f);
++			mlVRMedkitPack = 0;
++			if(bDrink) VRMedkitPackStart(true);
++			else VRMedkitPackBegin(1);
++			mbVRMedkitPackCorkAsked = bAsked; // (a cork pulled meanwhile is still heard)
++			mbVRMedkitPackRestarted = mlVRMedkitPack != 0;
++			VRMedkitNote("the game's own medkit sound ran on past where it was held (at " + int(fAt * 1000.0f + 0.5f) + " ms): started again");
++			return;
++		}
++		bool bRush = mbVRMedkitPackRestarted || (mlVRMedkitPack == 1 && mbVRMedkitPackCorkAsked) || (mlVRMedkitPack == 4 && mbVRMedkitDrinkHeard);
++		if(mlVRMedkitPack == 1 || mlVRMedkitPack == 4)
++		{
++			pEntry.SetVolumeMul(0.0f);
++			float fHold = mlVRMedkitPack == 1 ? gfVRMedkitPackCork : gfVRMedkitPackDrink;
++			// (Hurried only while more than 0.3 s short of where it is held: from there at its own speed, so a frame
++			// carries it at most a few milliseconds past.)
++			pEntry.SetSpeed(bRush && fHold - fAt > 0.3f ? gfVRMedkitPackRush : 1.0f);
++			if(fAt < fHold) return;
++			if(mlVRMedkitPack == 1 && fAt > gfVRMedkitPackCork + 0.06f)
++			{
++				// (Carried up to the pop by a slow frame: started again, a cork pulled meanwhile still heard.)
++				bool bAsked = mbVRMedkitPackCorkAsked;
++				Sound_Stop("BunkerVR_MedkitPack", 0.0f);
++				VRMedkitPackBegin(1);
++				mbVRMedkitPackCorkAsked = bAsked;
++				mbVRMedkitPackRestarted = true;
++				return;
++			}
++			pEntry.SetSpeed(1.0f);
++			pEntry.SetPaused(true);
++			mlVRMedkitPack++;
++			mfVRMedkitPackHeldAt = fAt;
++			mbVRMedkitPackRestarted = false;
++			if(mlVRMedkitPack == 2)
++			{
++				// (Said whatever the medkit notes' count: once each time it is kept ready, before any medkit is in the hand.)
++				tString sReady = "the game's own medkit sound held ready at its cork (" + int(fAt * 1000.0f + 0.5f) + " ms)";
++				Log("BunkerVR medkit: " + sReady + "\n");
++				cVR_Say("medkit: " + sReady);
++			}
++		}
++		if(mlVRMedkitPack == 2 && mbVRMedkitPackCorkAsked)
++		{
++			pEntry.SetVolumeMul(1.0f);
++			pEntry.SetPaused(false);
++			mlVRMedkitPack = 3;
++			VRMedkitNote("the cork heard: the game's own medkit sound from " + int(fAt * 1000.0f + 0.5f) + " ms");
++			return;
++		}
++		if(mlVRMedkitPack == 2) pEntry.SetVolumeMul(0.0f);
++		if(mlVRMedkitPack == 3 && fAt >= gfVRMedkitPackCorkEnd)
++		{
++			pEntry.SetVolumeMul(0.0f);
++			mlVRMedkitPack = 4;
++			return;
++		}
++		if(mlVRMedkitPack == 5 && mbVRMedkitDrinkHeard && fAt < gfVRMedkitPackDrinkEnd)
++		{
++			pEntry.SetVolumeMul(gfVRMedkitPackDrinkVolume);
++			pEntry.SetPaused(false);
++			mlVRMedkitPack = 6;
++			VRMedkitNote("the drinking heard: the game's own medkit sound from " + int(fAt * 1000.0f + 0.5f) + " ms");
++			return;
++		}
++		if(mlVRMedkitPack == 5)
++		{
++			pEntry.SetVolumeMul(0.0f);
++			if(pEntry.GetPaused() == false) pEntry.SetPaused(true);
++		}
++		if(mlVRMedkitPack == 6 && (mbVRMedkitDrinkHeard == false || fAt >= gfVRMedkitPackDrinkEnd))
++		{
++			pEntry.SetPaused(true);
++			pEntry.SetVolumeMul(0.0f);
++			mlVRMedkitPack = 5;
++			VRMedkitNote("the drinking held: the game's own medkit sound at " + int(fAt * 1000.0f + 0.5f) + " ms");
++		}
 +	}
 +
 +	// BunkerVR, for testing (the stand-in headset's script 97): where the medkit and its parts are, into the mod's log:
@@ -8494,6 +9850,9 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		// (On a line of its own: the report's line is already as long as a line in the mod's log may be. The bones of
 +		// gvVRGunHandBones in turn: the hand's socket, then the thumb's three and the fingers' four each.)
 +		cVR_Say("medkit report, the right hand in its palm, cm: " + sRightHand);
++		// (And the game's own medkit recording: its step in VRMedkitPackUpdate, 2 kept ready at the cork, and where in it.)
++		cSoundEntry@ pPack = mlVRMedkitPack != 0 ? VRMedkitPackEntry() : null;
++		cVR_Say("medkit report, its recording: step " + mlVRMedkitPack + ", at " + (pPack !is null ? int(pPack.GetElapsedTime() * 1000.0f + 0.5f) : -1) + " ms");
 +	}
 +
 +	// BunkerVR, for testing: a place in centimetres, "x y z" to a tenth.
@@ -8618,6 +9977,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	{
 +		VRWrapOff(alArm);
 +		cLuxMap@ pMap = cLux_GetCurrentMap();
++		mlVRSlowMakesLeft = 30; // (each dressing wound is told afresh)
 +		mvVRWrapState[alArm] = 1;
 +		mvVRWrapStart[alArm] = afStart;
 +		mvVRWrapShown[alArm] = 0.0f;
@@ -8822,6 +10182,8 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +		mfVRWrapTime = fNow;
 +		cLuxMap@ pMap = cLux_GetCurrentMap();
 +		if(pMap is null || apBody is null) return;
++		uint lStartMs = cSystem_GetApplicationTime();
++		int lMade = 0;
 +		float fTotal = float(glVRWrapSlices) * gfVRWrapSliceTurn;
 +		for(int lArm = 0; lArm < 2; ++lArm)
 +		{
@@ -8839,6 +10201,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +					// All on: the whole dressing in the slices' place (the same, made of them).
 +					VRWrapSlicesOff(lArm);
 +					iLuxEntity@ pWhole = VRMakeNamed(pMap, "vr_dressing_" + lArm, mvVRWrapSet[lArm] == 1 ? "bunkervr_dressing_b.ent" : "bunkervr_dressing.ent", cMatrixf_Identity);
++					lMade++;
 +					mvVRWrapWhole[lArm] = pWhole !is null ? pWhole.GetID() : tID_Invalid;
 +					mvVRWrapState[lArm] = 3;
 +				}
@@ -8866,6 +10229,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +				if(pSlice is null && bShown)
 +				{
 +					@pSlice = VRMakeNamed(pMap, "vr_wrap_" + lArm + "_" + k, "bunkervr_wrap_" + (mvVRWrapSet[lArm] == 1 ? "b" : "a") + "_" + (k < 10 ? "0" : "") + k + ".ent", mtxWrap);
++					lMade++;
 +					mvVRWrapSlices[i] = pSlice !is null ? pSlice.GetID() : tID_Invalid;
 +				}
 +				if(pSlice is null) continue;
@@ -8880,6 +10244,13 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +				pSlice.SetMeshScaleMul(cVector3f(fScale));
 +				if(pSliceMesh.IsVisible() == false) pSliceMesh.SetVisible(true);
 +			}
++		}
++		// (One thing made is told by VRMakeNamed itself.)
++		uint lTookMs = cSystem_GetApplicationTime() - lStartMs;
++		if(lTookMs >= 3 && lMade != 1 && mlVRSlowMakesLeft > 0)
++		{
++			mlVRSlowMakesLeft--;
++			cVR_Say("wrap: placing the dressings took " + lTookMs + " ms this update (" + lMade + " made)");
 +		}
 +	}
 +
@@ -8914,6 +10285,16 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	[nosave] bool mbVRBarrelKnown = false;	// BunkerVR: has the barrel's direction within the hand been worked out?
 +	[nosave] float mfVRBarrelHold = 0.0f;	// BunkerVR: seconds until the barrel may be worked out again (after the revolver is flicked shut)
 +	[nosave] cVector3f mvVRGunAngles = cVector3f(0.0f);	// BunkerVR: how the gun sits in the hand (radians): barrel right, barrel up, top leaning right
++	[nosave] cVector3f mvVRMuzzleInPalm = cVector3f(0.0f);	// BunkerVR: the held gun's muzzle as the right palm sees it (VRMeasureGunBarrel)...
++	[nosave] bool mbVRMuzzleKnown = false;	// ...worked out yet?
++	[nosave] cBunkerVR_Chain mVRCloth;			// BunkerVR: the molotov's rag as cloth (VRUpdateMolotovCloth)...
++	[nosave] tID m_idVRCloth = tID_Invalid;		// ...the molotov it is for (its shape read)...
++	[nosave] array<cMatrixf> mvVRClothTurn;		// ...each rag bone's turn in the bottle's root's terms...
++	[nosave] array<cVector3f> mvVRClothAt;		// ...each point's place in the root's terms (the bones' and the rag's end)...
++	[nosave] float mfVRClothTime = 0.0f;		// ...and when it was last stepped (the game's time)
++	[nosave] cVector3f mvVRBarrelInPalm = cVector3f(0.0f, 0.0f, -1.0f);	// BunkerVR: the way the barrel points, as the right palm sees it (with the muzzle)
++	[nosave] int mlVRMuzzleNotes = 0;	// BunkerVR: notes of the muzzle's place as a gun is drawn (the first 20)
++	[nosave] bool mbVRGunPressing = false;	// BunkerVR: the right hand's press on doors is the gun's, from its muzzle (UpdateVRArm, VRHandPress)
 +	[nosave] cVector3f mvVRBarrelInHand = cVector3f(0.0f, 0.0f, 1.0f);	// BunkerVR: that direction, as the hand bone sees it
 +	[nosave] bool mbVRShotgunInHand = false;	// BunkerVR: is the gun in the right hand the shotgun?...
 +	[nosave] bool mbVRForeEndKnown = false;		// ...has where its fore-end lies within the hand been worked out...
@@ -8929,6 +10310,15 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	[nosave] cVector3f mvVRPumpGripZ = gvBunkerVR_PumpGripZ;	// ...and its own z (towards the gun's left; VRLeftOnPump)
 +	[nosave] cVector3f mvVRFingerMarkL = cVector3f(99.0f);	// BunkerVR: how each hand's first finger bone was left after its fingers were bent
 +	[nosave] cVector3f mvVRFingerMarkR = cVector3f(99.0f);
++	[nosave] array<bool> mvVRArmLeftKnown;			// BunkerVR: each arm's last bending (UpdateVRArm), to leave it as it is when bent again at the same moment from the same (VRArmAsLeft): known...
++	[nosave] array<double> mvVRArmLeftTime;			// ...the game's time...
++	[nosave] array<cVector3f> mvVRArmLeftNumbers;	// ...the hand's numbers (the arm's scale, the curl, the fingers' mode and the flags)...
++	[nosave] array<cVector3f> mvVRArmLeftFingers;	// ...the fingers' own numbers...
++	[nosave] array<cMatrixf> mvVRArmLeftPalm;		// ...the palm it reached...
++	[nosave] array<cMatrixf> mvVRArmLeftRoot;		// ...the collar bone in the world...
++	[nosave] array<cVector3f> mvVRArmLeftShort;		// ...how far short of its hand it was...
++	[nosave] array<cMatrixf> mvVRArmLeftChain;		// ...and the chain's bones as it left them (11 each, the left arm's first)
++	[nosave] bool mbVRArmKeptLogged = false;		// BunkerVR: the first arm kept as bent noted in the log
 +	[nosave] array<int> mvVRFingersLeftMode = {0, 0};	// BunkerVR: how each hand's fingers were last posed from their rest shape (0 not, 1 UpdateVRFingersPosed, 2 UpdateVRFingersFull)...
 +	[nosave] array<cVector3f> mvVRFingersLeftMark = {cVector3f(99.0f), cVector3f(99.0f)};	// ...how its first finger bone was left then...
 +	[nosave] bool mbVRFingersKeptLogged = false;	// BunkerVR: the first time they were kept, logged
@@ -8974,6 +10364,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	[nosave] array<tString> mvVRWrapMap;	// ...the level it is in...
 +	[nosave] array<tID> mvVRWrapSlices;		// ...and its slices (glVRWrapSlices each, the left's first)
 +	[nosave] double mfVRWrapTime = -1.0;	// BunkerVR: the game's time at the wraps' last placing
++	[nosave] int mlVRSlowMakesLeft = 30;	// BunkerVR: how many more slow makings of the mod's own things are told to the mod's log (VRMakeNamed, VRPlaceWrap), from each medkit taken into the hand and each dressing begun
 +	[nosave] int mlVRMedkitStep = 0;	// BunkerVR: the medkit by hand (see VRUpdateMedkit): 0 shut in the right hand, 1 its flap held by the left hand (or falling), 2 open, 3 its bottle in the left hand, 4 its dressing in the left hand (its bag dropped)
 +	[nosave] tString msVRMedkitItem = "";	// ...the medkit (its item) all this is about
 +	[nosave] tString msVRMedkitUsedItem = "";	// ...the last one used up (the game takes it from the hand)
@@ -8984,7 +10375,13 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	[nosave] cVector3f mvVRMedkitFlapFrom = cVector3f(0.0f);	// ...where the hand took hold of it (the bag's bone's terms, meters)...
 +	[nosave] float mfVRMedkitOpenFrom = 0.0f;	// ...and how far it was lifted then
 +	[nosave] float mfVRMedkitDrink = 0.0f;	// ...drunk from so far (seconds)...
-+	[nosave] bool mbVRMedkitDrinkHeard = false;	// ...the liquid heard now
++	[nosave] bool mbVRMedkitDrinkHeard = false;	// ...the bottle at the lips now (its drinking heard: VRMedkitPackUpdate)
++	[nosave] int mlVRMedkitPack = 0;			// ...the game's own medkit recording's step (VRMedkitPackUpdate; 0 none)...
++	[nosave] bool mbVRMedkitPackCorkAsked = false;	// ...the cork pulled, its pop wanted...
++	[nosave] bool mbVRMedkitPackRestarted = false;	// ...started again after running on: hurried back...
++	[nosave] float mfVRMedkitPackWait = 0.0f;	// ...how long it has been missing
++	[nosave] float mfVRMedkitParkWait = 0.0f;	// ...when it is next looked at for parking (VRMedkitPackPark)...
++	[nosave] float mfVRMedkitPackHeldAt = 0.0f;	// ...and where in it it was last held (seconds)
 +	[nosave] float mfVRMedkitAway = 0.0f;	// ...the left hand away from the right forearm while wrapping it (seconds)...
 +	[nosave] int mlVRMedkitTurnsDone = 0;	// ...and the whole turns it has been wrapped
 +	[nosave] double mfVRMedkitTime = -1.0;	// ...the game's time at its last update
@@ -9011,7 +10408,7 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	[nosave] cMatrixf m_mtxVRMedkitDropRest = cMatrixf_Identity;	// ...where it comes to rest...
 +	[nosave] float mfVRMedkitDropFall = 0.0f;	// ...how long it falls (seconds)...
 +	[nosave] float mfVRMedkitDropTime = -1.0f;	// ...and how long it has (-1: not falling)
-+	[nosave] int mlVRMedkitNotes = 0;	// BunkerVR: "BunkerVR medkit:" lines in hpl.log so far
++	[nosave] int mlVRMedkitNotes = 0;	// BunkerVR: "BunkerVR medkit:" lines in hpl.log for the medkit in the hand (80 at most each)
 +	[nosave] int mlVRMedkitCuePart = -1;	// BunkerVR: the medkit's part to take next, this update and the last (see VRMedkitCue: 0 its bag by the flap, 1 its bottle, 2 its dressing; -1 none)...
 +	[nosave] int mlVRMedkitCuePartWas = -1;
 +	[nosave] bool mbVRMedkitCueNear = false;	// ...the left hand within reach of it, this update and the last...
@@ -9062,9 +10459,13 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	[nosave] bool mbVRStill = false;	// BunkerVR: has the player stood still (not walking, not turning) for a moment?
 +	[nosave] int mlVRDoorStampSeen = 0;	// BunkerVR: the door grip's stamp last seen (see UpdateVRArms)
 +	[nosave] int mlVRDoorStaleFrames = 0;	// BunkerVR: frames it has not changed for
++	[nosave] int mlVRLedgeStampSeen = 0;	// BunkerVR: the ledge hands' stamp last seen (VRLedgeHandsNow)...
++	[nosave] int mlVRLedgeStaleFrames = 3;	// ...frames it has not changed for (none shown until it changes)...
++	[nosave] array<bool> mvVRLedgeHandOn = {false, false};	// ...and each hand drawn holding a ledge this frame
 +	[nosave] int mlVRFitStampSeen = 0;		// BunkerVR: the fitted hand's stamp last seen (VRFittedHand)...
 +	[nosave] int mlVRFitStaleFrames = 0;	// ...and frames it has not changed for
 +	[nosave] bool mbVRRightFittedNow = false;	// BunkerVR: the right hand is drawn fitted this frame (VRFittedThing)
++	[nosave] int mlVRPinMeasureStamp = 0;		// BunkerVR: the grenade's ring and the left finger measured this many times (VRUpdateGrenadeInHand)
 +	[nosave] int mlVRLeftFitStampSeen = 0;		// BunkerVR: the left hand's stamp on a tool's other handle last seen (VRFittedLeftHand)...
 +	[nosave] int mlVRLeftFitStaleFrames = 0;	// ...and frames it has not changed for
 +	[nosave] bool mbVRLeftFittedNow = false;	// BunkerVR: the left hand is drawn on a tool's other handle this frame
@@ -9089,6 +10490,12 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	[nosave] float mfVRBlockSign = 0.0f;	// BunkerVR: which way the engine's "push out" points (+1 or -1; 0 = not found out yet)
 +	[nosave] int mlVRBlockNotes = 0;	// BunkerVR: how many notes about the hands touching things have gone to the mod's log
 +	[nosave] tID[] mvVRNearLogged = {tID_Invalid, tID_Invalid};	// BunkerVR: the thing each hand was last near enough to take (not touched), as logged
++	[nosave] tID[] mvVRReachEntity = {tID_Invalid, tID_Invalid};	// BunkerVR: what each hand last touched that a way to was looked for (VRCanReach)...
++	[nosave] float[] mvVRReachTime = {-100.0f, -100.0f};			// ...the game's time then...
++	[nosave] bool[] mvVRReachOk = {true, true};						// ...and whether there was one
++	[nosave] double mfVRReachHeadTime = -1.0;	// BunkerVR: the game's time the line from the game's body to the head was last looked along (VRCanReach)...
++	[nosave] bool mbVRReachHeadClear = true;	// ...and whether nothing stood on it
++	[nosave] int mlVRReachLogs = 0;				// BunkerVR: lines in hpl.log of something not reached (40 at most)
 +	[nosave] int mlVRNearLogs = 0;
 +	[nosave] array<tID> mvVRAreaList;		// BunkerVR: the map's areas a hand can use, and those near it (VRAreaInHand)
 +	[nosave] array<tID> mvVRAreaNear;
@@ -9118,6 +10525,23 @@ to 4a5ce9c63bb4326b2f2578d3e238433015709d3dbbd79f3ed086bef4bc6275bd 521353
 +	[nosave] cLuxMap@ mpVRBlockMap = null;				// ...the map they were made in, its physics, and the hands' size then
 +	[nosave] iPhysicsWorld@ mpVRBlockPhysics = null;
 +	[nosave] float mfVRBlockBallScale = 0.0f;
++	[nosave] iCollideShape@ mpVRGunTipBall = null;	// BunkerVR: the gun's own balls for VRGunBlock (its muzzle's, its barrel's), kept as those are...
++	[nosave] iCollideShape@ mpVRGunMidBall = null;
++	[nosave] cLuxMap@ mpVRGunBallMap = null;
++	[nosave] iPhysicsWorld@ mpVRGunBallPhysics = null;
++	[nosave] float mfVRGunBallScale = 0.0f;
++	[nosave] bool mbVRGunBlockKnown = false;	// ...where the muzzle was drawn last frame, known...
++	[nosave] cVector3f mvVRGunBlockAt = cVector3f(0.0f);
++	[nosave] cVector3f mvVRGunBlockMuzzleWas = cVector3f(0.0f);	// ...where the real hand had it, and the camera, last frame...
++	[nosave] cVector3f mvVRGunBlockCamWas = cVector3f(0.0f);
++	[nosave] bool mbVRGunBlockTouching = false;	// ...touching the world, the seconds since it last did, and held far back for...
++	[nosave] float mfVRGunBlockFree = 1.0f;
++	[nosave] float mfVRGunBlockStuck = 0.0f;
++	[nosave] bool mbVRGunBlockAtValid = false;
++	[nosave] float mfVRGunPushBuzzWait = 0.0f;	// BunkerVR: the gun's push buzz not again before this is spent (VRGunBlock)...
++	[nosave] int mlVRGunPushes = 0;			// ...and its pushes so far (for the test command 126)	// ...where it was drawn last still to be gone on from after a moment off...
++	[nosave] float mfVRGunBlockOffFor = 0.0f;	// ...how long it has been off
++	[nosave] int mlVRGunBlockNotes = 0;	// ...and its notes (the first 40)
 +	[nosave] array<iCollideShape@> mvVRKeptBalls;		// BunkerVR: the balls the hands' other checks use, kept from frame to frame (VRKeptBall)...
 +	[nosave] array<float> mvVRKeptBallRadii;			// ...each one's size...
 +	[nosave] cLuxMap@ mpVRKeptBallsMap = null;			// ...and the map and physics they were made in

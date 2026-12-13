@@ -81,6 +81,26 @@ void CaptureInterfaceOnFrameEnd(unsigned int framebuffer, int width, int height)
     free(picture);
 }
 
+static char g_windowShotName[128] = ""; // the window's picture wanted under this name ("" = none)
+
+void CaptureWindowRequest(const char* name)
+{
+    snprintf(g_windowShotName, sizeof(g_windowShotName), "%s", (name && name[0]) ? name : "BunkerVR_window");
+}
+
+void CaptureWindowOnFrameEnd(int width, int height)
+{
+    if (g_windowShotName[0] == '\0' || width <= 0 || height <= 0) return;
+    char name[160];
+    snprintf(name, sizeof(name), "%s_window.bmp", g_windowShotName);
+    g_windowShotName[0] = '\0';
+    unsigned char* picture = (unsigned char*)malloc((size_t)width * (size_t)height * 4);
+    if (!picture) return;
+    if (GlReadGameImage(picture, width, height, 0)) SavePicture(picture, width, height, name);
+    else Log("CAPTURE ERROR: could not read the window's picture.");
+    free(picture);
+}
+
 float CaptureGetTestTilt(unsigned long long serial)
 {
     if (g_stage == Stage::Timing && serial == g_tiltSerial) return 0.45f; // about 26 degrees upwards

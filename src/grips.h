@@ -41,6 +41,7 @@ enum
     kSlotShotgunPump,                 // the left hand holding the shotgun's pump (its placement is where the fore-end sits in the hand: the hand is drawn fixed on it)
     kSlotMedkitBottle,                // the left hand holding the medkit's bottle, out of its bag (it has a placement too)
     kSlotMedkitRoll,                  // the left hand holding the medkit's dressing roll, wrapping it (it has a placement too)
+    kSlotGrenadeRing,                 // the left index hooked through a grenade's ring, drawing its pin (fingers only: the ring goes on the finger)
     kGripSlotCount
 };
 

@@ -1,7 +1,7 @@
 BunkerVR patch 1
 file script/custom/modules/SketchbookUIHandler.hps
 from 686c73ff11cef78a208ba8919fef9d145c16376f435f7832b7ca7169191370e2 175289
-to e7bf4fe0f15e02aa075f53b771dbc544e22fefa1907c2f1fd314c1898b317f29 188537
+to 1492bc25eda646072fcefe19e67bc9b529b501f2a2bfe2aa910b489939d08fc2 191078
 =18
 +#include "custom/helpers/helper_bunkervr_items.hps" // BunkerVR: a medkit drunk from by hand shows half used
 =77
@@ -11,6 +11,19 @@ to e7bf4fe0f15e02aa075f53b771dbc544e22fefa1907c2f1fd314c1898b317f29 188537
 +// BunkerVR: behind the book the room is blurred past this
 +// distance from the eyes (in world units; see VRUpdateStorageView).
 +const float gfVRStorageSharp = 0.1f;
++// BunkerVR: the inventory's book (inventory_background.dds, and its notes' and
++// photos' pages) is solid from 34.7% across its picture to its right edge, and
++// the picture is drawn from 12.5% left of the sketchbook's group, as wide: the
++// book's middle is this far across the group. In the headset the sketchbook is
++// moved across to put it in the middle of the interface's picture, which
++// stands in front of the player: what the game draws in the screen's middle
++// with it (subtitles, hints) stands centred on the book, and none of it sits
++// off to the left (VRBookShift).
++const float gfVRBookMiddle = 0.5485f;
++// BunkerVR: the storage box's book (inventory_background_aux_box.dds: the box's
++// shelf left of the book) is solid across its whole picture, drawn as the
++// book's: its middle is this far across the sketchbook's group.
++const float gfVRBoxBookMiddle = 0.375f;
 +
 =328
 -3
@@ -61,38 +74,28 @@ to e7bf4fe0f15e02aa075f53b771dbc544e22fefa1907c2f1fd314c1898b317f29 188537
 =7
 -1
 +		ImGui_SetShowMouseAutomatically(cVR_Active() == false); // BunkerVR: none in the headset, which uses the mod's own cursor
-=77
-+		mvVRBookGroupPos = vGroupPos; // BunkerVR: kept for an opened photo's center (VRTellPhotoFocus)
-+		mvVRBookGroupSize = vGroupSize;
+=39
+-1
++			ImGui_DoLabelExt("GamePaused", pausedGameLabel, ImGui_NrmPos(0.7705, 0.0205, gfSketchbookTabsDepth) + cVector3f(VRBookShift(), 0, 0), ImGui_NrmSize(0.2, 0.03)); // BunkerVR: moved with the book
+=2
+-1
++			ImGui_DoLabelExt("GamePaused", pausedGameLabel, ImGui_NrmPos(0.77, 0.02, gfSketchbookTabsDepth) + cVector3f(VRBookShift(), 0, 0), ImGui_NrmSize(0.2, 0.03)); // BunkerVR: moved with the book
+=34
++		vGroupPos.x += VRBookShift(); // BunkerVR: the book in the middle of the picture in the headset
 =333
 +		// BunkerVR: a pause still waiting to begin is dropped with the book (see OnGui).
 +		mbDelayedPauseGame = false;
 +		mbGamePaused = false;
-=2476
-+	cVector3f mvVRBookGroupPos = cVector3f(0.0f);	// BunkerVR: the sketchbook's whole group as last drawn...
-+	cVector2f mvVRBookGroupSize = cVector2f(0.0f);	// ...for VRTellPhotoFocus
-+
-+	// BunkerVR: tells the mod where an opened photo's center is in the interface's picture, as fractions of it across and
-+	// down, every frame it is open. The mod puts that point in front of the player instead of the book's center, which is
-+	// to its right; otherwise the photo appears about 40% of the panel's width off to the left (cVR_PanelFocus; vr.cpp
-+	// kInventoryBookMiddle). Worked out from where it comes to rest (avPos and afScale, DoPhotosPage's
-+	// vDesiredSelectedPhotoPos and fDesiredSelectedPhotoScale), not from its growing out of the grid, so the panel has one
-+	// place to glide to: a square of afScale of the page's height,
-+	// its top-left corner at avPos in the photos page, which starts at 0.26, 0.14 of the sketchbook's group and is as big
-+	// (DoPhotosPage's ImGui_GroupBegin), all from the top left (ImGui_SetAlignment in OnGui). The sketchbook's group starts
-+	// at the picture's top.
-+	void VRTellPhotoFocus(const cVector3f &in avPos, float afScale)
-+	{
-+		cVector2f vScreen = ImGui_GetSize();
-+		if (vScreen.x <= 0.0f || vScreen.y <= 0.0f || mvVRBookGroupSize.x <= 0.0f || mvVRBookGroupSize.y <= 0.0f) return;
-+		float fSide = afScale * mvVRBookGroupSize.y;
-+		float fAcross = mvVRBookGroupPos.x + (0.26f + avPos.x) * mvVRBookGroupSize.x + fSide * 0.5f;
-+		float fDown = (0.14f + avPos.y) * mvVRBookGroupSize.y + fSide * 0.5f;
-+		cVR_PanelFocus(fAcross / vScreen.x, fDown / vScreen.y);
-+	}
-=77
-+				if (cVR_Active() && mbCloseSelectedPhoto == false) VRTellPhotoFocus(vDesiredSelectedPhotoPos, fDesiredSelectedPhotoScale); // BunkerVR
-=131
+=151
++		if (cVR_Active()) VRInventoryNote("page " + alState); // BunkerVR: the page shown (0 items, 1 notes, 2 photos, 3 codes)
+=2336
++			// BunkerVR: in the headset an opened photo is put over the book's middle (gfVRBookMiddle; this page starts 0.26
++			// across and is as big as the sketchbook, the photo a square of fDesiredSelectedPhotoSize), not left of the book
++			// where the flat screen shows it, so that it stands in front of the player as the book does.
++			if (cVR_Active()) vDesiredSelectedPhotoPos.x = gfVRBookMiddle - 0.26f - fDesiredSelectedPhotoSize * 0.5f / ImGui_GetCurrentGroupSize().x;
+=37
++					if (cVR_Active()) VRInventoryNote("photo opened: " + i); // BunkerVR
+=160
 +	// BunkerVR: is the VR mod running? The VR mod answers through the camera:
 +	// after setting a special roll value (7006, as VRUsingItemModActive in
 +	// PlayerState_UsingItem_Base.hps), reading the camera's matrix returns the
@@ -113,10 +116,10 @@ to e7bf4fe0f15e02aa075f53b771dbc544e22fefa1907c2f1fd314c1898b317f29 188537
 +		return vVRStatus.x > 12344.0f && vVRStatus.x < 12346.0f;
 +	}
 +	
-+	// BunkerVR: was the last press in a menu made with a controller's grip
-+	// button (rather than its trigger)? Asked the same way, with the special
++	// BunkerVR: was the last press in a menu held long enough that it only
++	// drags (the trigger held past a click)? Asked the same way, with the special
 +	// roll value 7017; always false without the mod.
-+	bool VRPressWasGrip()
++	bool VRPressOnlyDrags()
 +	{
 +		cLuxPlayer@ pVRPlayer = cLux_GetPlayer();
 +		cCamera@ pVRCam = pVRPlayer !is null ? pVRPlayer.GetCamera() : null;
@@ -128,6 +131,36 @@ to e7bf4fe0f15e02aa075f53b771dbc544e22fefa1907c2f1fd314c1898b317f29 188537
 +		pVRCam.SetRoll(fVRRealRoll);
 +		
 +		return vVRAnswer.x > 12344.0f && vVRAnswer.x < 12346.0f && vVRAnswer.y > 0.5f;
++	}
++	
++	// BunkerVR: how far across the sketchbook is moved in the headset, in the interface's own units, to put its book's
++	// middle (gfVRBookMiddle, the storage box's gfVRBoxBookMiddle) in the middle of the interface's picture, which stands
++	// in front of the player (on a 16:9 screen the storage box's picture fills it already: no move). From the
++	// sketchbook's group as OnGui places it (16:9, as high as the screen and kept within it, centred across, 150 further
++	// right on a square screen); the picture's own middle is half the screen's width less the interface's offset across
++	// (the screen's left edge is at minus that offset). 0 off the headset.
++	float VRBookShift()
++	{
++		if (cVR_Active() == false) return 0.0f;
++		cVector2f vScreen = ImGui_GetSize();
++		cVector2f vGroup = vScreen;
++		vGroup.x = (vGroup.y / 9.0f) * 16.0f;
++		vGroup *= cMath_Clamp(vScreen.x / vGroup.x, 0.65f, 1.f);
++		vGroup *= cMath_Clamp(vScreen.y / vGroup.y, 0.65f, 1.f);
++		const cVector2l vRatio = MainMenu_GetScreenRatio();
++		float fLeft = (vRatio == cVector2l(4,3) || vRatio == cVector2l(5,4)) ? 150.0f : 0.0f;
++		fLeft -= (vGroup.x - vScreen.x) * 0.5f;
++		return vScreen.x * 0.5f - cLux_GetHudVirtualOffset().x - (fLeft + (mbAuxiliaryBoxActive ? gfVRBoxBookMiddle : gfVRBookMiddle) * vGroup.x);
++	}
++	
++	// BunkerVR: the inventory's pointing and dragging in the headset, into the mod's log (the first 150), for its check
++	// with a stand-in headset: the item pointed at as it changes (or nothing), a drag begun,
++	// a press let go where its drag began.
++	void VRInventoryNote(const tString &in asText)
++	{
++		if (mlVRInventoryNotes >= 150) return;
++		mlVRInventoryNotes++;
++		cVR_Say("inventory: " + asText);
 +	}
 +	
 +	// BunkerVR: tells the VR mod, on every frame the inventory is drawn, that
@@ -254,9 +287,11 @@ to e7bf4fe0f15e02aa075f53b771dbc544e22fefa1907c2f1fd314c1898b317f29 188537
 +				Log("BunkerVR: the inventory's drop key with " + sVRWhat + "\n");
 =78
 -1
-+							// BunkerVR: the grip button only drags. Letting go of it
-+							// where the drag began does nothing; the trigger selects.
-+							if (VRPressWasGrip() == false)
++							// BunkerVR: a press held past a click only drags: let go
++							// where the drag began, it does nothing; a short press selects.
++							bool bVROnlyDrag = VRPressOnlyDrags();
++							if (VRModActive()) VRInventoryNote("let go where the drag began: " + (bVROnlyDrag ? "held, only a drag: nothing used" : "a click: used"));
++							if (bVROnlyDrag == false)
 +								EquipOrTransferItem();
 =165
 +		msVRPointedItem = ""; // BunkerVR
@@ -273,9 +308,19 @@ to e7bf4fe0f15e02aa075f53b771dbc544e22fefa1907c2f1fd314c1898b317f29 188537
 +			{
 +				msVRPointedItem = pItem.GetID();
 +				mbVRPointedCanDrop = mbAuxiliaryBoxActive==false && pItem.GetType().CanDrop();
++				// (Each new one, into the mod's log: the inventory's own check points the hand at an item by it.)
++				if (msVRPointedItem != msVRPointedNoted && VRModActive()) VRInventoryNote("pointed at " + msVRPointedItem);
++				msVRPointedNoted = msVRPointedItem;
 +			}
 +			
-=561
+=523
++				// BunkerVR: the pointer off every item: noted once (VRInventoryNote).
++				if (msVRPointedItem == "" && msVRPointedNoted != "" && VRModActive())
++				{
++					msVRPointedNoted = "";
++					VRInventoryNote("pointed at nothing");
++				}
+=38
 +		// BunkerVR: logged, for debugging drops.
 +		Log("BunkerVR: the inventory drops " + sItemID + "\n");
 =1
@@ -289,9 +334,13 @@ to e7bf4fe0f15e02aa075f53b771dbc544e22fefa1907c2f1fd314c1898b317f29 188537
 +			cVector3f vVRFrom = pVRDropped.GetMatrix().GetTranslation() - pVRPlayer.GetCamera().GetPosition();
 +			Log("BunkerVR: ...put " + int(vVRFrom.Length() * 100.0f + 0.5f) + " cm from the eyes, " + int(-vVRFrom.y * 100.0f + 0.5f) + " cm below them\n");
 +		}
-=397
+=68
++		if (VRModActive()) VRInventoryNote("drag begun on " + msCurrentItem); // BunkerVR
+=329
 +	[nosave] tString msVRPointedItem = "";	// BunkerVR: the item under the mouse pointer this frame (see OnInventoryAction)...
 +	[nosave] bool mbVRPointedCanDrop = false;	// ...and may it be dropped
++	[nosave] tString msVRPointedNoted = "";	// BunkerVR: the last one noted (VRInventoryNote)
++	[nosave] int mlVRInventoryNotes = 0;
 =14
 +	[nosave] bool mbVRStorageView = false;	// BunkerVR: the room blurred and the body hidden for the open book (VRUpdateStorageView)
 end

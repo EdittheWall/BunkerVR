@@ -11,7 +11,10 @@
 #include "sight_column.h"
 
 // ---------------------------------------------------------------------------
-// The engine functions. Each pattern must match exactly once.
+// The engine functions. Each pattern must match exactly once. The game ships two builds of its exe: the Steam
+// one, and one without Steam (AmnesiaTheBunker_NoSteam.exe, also the Epic and GOG copies). Where a function's
+// bytes differ between them, its pattern leaves those bytes open, or the function has a second pattern for the
+// other build.
 // ---------------------------------------------------------------------------
 
 // cLuxAgent::GetPlayerHeadPos: the top of the game's body plus the player's
@@ -30,14 +33,15 @@ static const char* kLookNowPattern =
     "40 57 48 83 EC 70 48 8B 05 ?? ?? ?? ?? 48 8B F9 0F 57 C0 48 8B 88 70 01 00 00 0F 2F 81 3C 02 00 00 72 11 "
     "80 B9 40 02 00 00 00 74 08 32 C0 48 83";
 // cLuxAgent::GetPlayerIsInLineOfSight(const tString&in asCallbackFunc): answers later, through a callback in
-// the creature's script (the Beast checks every 0.3 to 0.6 s in agent_stalker.hps UpdateCheckLos).
+// the creature's script (the Beast checks every 0.3 to 0.6 s in agent_stalker.hps UpdateCheckLos). (The two
+// builds save their registers in different slots: those bytes are left open.)
 static const char* kLookLaterPattern =
-    "48 89 5C 24 10 48 89 74 24 18 57 48 81 EC B0 00 00 00 48 8B 01 48 8B DA 48 8B F9 FF 50 20 48 8B F0 48 85 "
+    "48 89 5C 24 ?? 48 89 74 24 ?? 57 48 81 EC B0 00 00 00 48 8B 01 48 8B DA 48 8B F9 FF 50 20 48 8B F0 48 85 "
     "C0 0F 84 ?? ?? ?? ?? 48 83 7B 18 10 48";
 // cLuxAgent::GetPlayerIsInLineOfSight(const tString&in asCallbackFunc, float afFOV, const cVector3f &in
-// avForward, bool abCheckFOV): the same, with a field of view.
+// avForward, bool abCheckFOV): the same, with a field of view (its save slots left open too).
 static const char* kLookLaterFovPattern =
-    "48 8B C4 48 89 58 10 48 89 68 18 48 89 70 20 57 48 81 EC B0 00 00 00 0F 29 70 E8 49 8B E9 48 8B 01 0F 28 "
+    "48 8B C4 48 89 58 ?? 48 89 68 ?? 48 89 70 ?? 57 48 81 EC B0 00 00 00 0F 29 70 E8 49 8B E9 48 8B 01 0F 28 "
     "F2 48 8B DA 48 8B F9 FF 50 20 48 8B F0";
 // The column test, answered at once: up to 12 rays from an eye to a column (its center and full size); two
 // clear rays mean seen. The engine runs a similar test for the player looking at a creature, which is left
@@ -52,6 +56,11 @@ static const char* kColumnLaterPattern =
     "48 8B C4 48 89 58 08 48 89 70 10 48 89 78 18 4C 89 70 20 55 48 8D 68 98 48 81 EC 60 01 00 00 0F 29 70 E8 "
     "0F 29 78 D8 44 0F 29 40 C8 44 0F 29 48 B8 44 0F 29 50 A8 44 0F 29 58 98 44 0F 29 60 88 44 0F 29 A8 78 FF "
     "FF FF 44 0F 29 B0 68 FF FF FF 44 0F 29 B8 58 FF FF FF 49 8B D9 49 8B F0 4C 8B F2 F3 41 0F 10 20 F3 0F 5C 22";
+// ...and in the build without Steam: the same opening, then the same work in another order (it starts on the
+// column's numbers before it has saved the rest of its registers, where the Steam build saves them first).
+static const char* kColumnLaterPatternNoSteam =
+    "48 8B C4 48 89 58 08 48 89 70 10 48 89 78 18 4C 89 70 20 55 48 8D 68 98 48 81 EC 60 01 00 00 F3 41 0F 10 "
+    "20 49 8B D9 F3 0F 5C 22 F3 41 0F 10 68 04 49 8B F0 F3 0F 5C 6A 04";
 
 typedef float* (*HeadPosFn)(void* agent, float* out);
 typedef unsigned long long (*LookNowFovFn)(void* agent, float fov, const float* forward, unsigned char checkFov);
@@ -237,15 +246,16 @@ void SightFromScript(bool on, float up)
 
 bool SightInstall()
 {
-    struct Hook { const char* name; const char* pattern; LPVOID detour; LPVOID* original; void* target; };
+    // otherBuild: the function's pattern in the other build of the exe, where its own does not fit both (or null).
+    struct Hook { const char* name; const char* pattern; const char* otherBuild; LPVOID detour; LPVOID* original; void* target; };
     Hook hooks[] = {
-        { "GetPlayerHeadPos", kHeadPosPattern, (LPVOID)HookedHeadPos, (LPVOID*)&g_realHeadPos, nullptr },
-        { "the look at once with the field of view", kLookNowFovPattern, (LPVOID)HookedLookNowFov, (LPVOID*)&g_realLookNowFov, nullptr },
-        { "the look at once", kLookNowPattern, (LPVOID)HookedLookNow, (LPVOID*)&g_realLookNow, nullptr },
-        { "the look answered later", kLookLaterPattern, (LPVOID)HookedLookLater, (LPVOID*)&g_realLookLater, nullptr },
-        { "the look answered later with the field of view", kLookLaterFovPattern, (LPVOID)HookedLookLaterFov, (LPVOID*)&g_realLookLaterFov, nullptr },
-        { "the column looked at at once", kColumnNowPattern, (LPVOID)HookedColumnNow, (LPVOID*)&g_realColumnNow, nullptr },
-        { "the column looked at later", kColumnLaterPattern, (LPVOID)HookedColumnLater, (LPVOID*)&g_realColumnLater, nullptr },
+        { "GetPlayerHeadPos", kHeadPosPattern, nullptr, (LPVOID)HookedHeadPos, (LPVOID*)&g_realHeadPos, nullptr },
+        { "the look at once with the field of view", kLookNowFovPattern, nullptr, (LPVOID)HookedLookNowFov, (LPVOID*)&g_realLookNowFov, nullptr },
+        { "the look at once", kLookNowPattern, nullptr, (LPVOID)HookedLookNow, (LPVOID*)&g_realLookNow, nullptr },
+        { "the look answered later", kLookLaterPattern, nullptr, (LPVOID)HookedLookLater, (LPVOID*)&g_realLookLater, nullptr },
+        { "the look answered later with the field of view", kLookLaterFovPattern, nullptr, (LPVOID)HookedLookLaterFov, (LPVOID*)&g_realLookLaterFov, nullptr },
+        { "the column looked at at once", kColumnNowPattern, nullptr, (LPVOID)HookedColumnNow, (LPVOID*)&g_realColumnNow, nullptr },
+        { "the column looked at later", kColumnLaterPattern, kColumnLaterPatternNoSteam, (LPVOID)HookedColumnLater, (LPVOID*)&g_realColumnLater, nullptr },
     };
     const int count = (int)(sizeof(hooks) / sizeof(hooks[0]));
     HMODULE game = GetModuleHandleW(nullptr);
@@ -255,6 +265,17 @@ bool SightInstall()
     {
         int matches = 0;
         hooks[i].target = FindPattern(game, hooks[i].pattern, &matches);
+        if (matches != 1 && hooks[i].otherBuild)
+        {
+            int otherMatches = 0;
+            void* other = FindPattern(game, hooks[i].otherBuild, &otherMatches);
+            if (matches == 0 && otherMatches == 1)
+            {
+                hooks[i].target = other;
+                matches = 1;
+                Log("SIGHT: the engine's %s found by the pattern of the exe's build without Steam (the Epic and GOG copies).", hooks[i].name);
+            }
+        }
         if (matches != 1)
         {
             Log("SIGHT ERROR: expected to find the engine's %s exactly once, found it %d times. The game may have been updated; "

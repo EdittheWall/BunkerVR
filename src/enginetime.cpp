@@ -248,15 +248,19 @@ void EngineTimeLog(unsigned long long frames)
     }
     if (shown > 0)
     {
-        // Up to 40 parts, on as many lines as they take: the log's lines end at 1024 characters,
-        // which would cut a single line after about 18 parts.
-        static const int kPartsShown = 40;
+        // The largest 40 parts, then every other one of kPartSmallest or more a frame (each of the
+        // game's script modules, "<module>_Update" and the rest, shows so), on as many lines as they
+        // take: the log's lines end at 1024 characters, which would cut a single line after about 18.
+        static const int kPartsBiggest = 40;
+        static const int kPartsShown = 250;
+        static const double kPartSmallest = 0.01;
         static const int kLineMost = 900;
         char text[1100];
         int length = snprintf(text, sizeof(text), "ENGINE: the game's own work by part, per frame on average, in ms (each with what it calls inside it)");
         for (int i = 0; i < shown && i < kPartsShown && length > 0; ++i)
         {
             const EnginePart& part = g_parts[order[i]];
+            if (i >= kPartsBiggest && part.ms / (double)frames < kPartSmallest) break; // (largest first: the rest are smaller)
             char item[200];
             int itemLength = snprintf(item, sizeof(item), " | %s %.2f (%.1f times)", part.name, part.ms / (double)frames,
                                       (double)part.count / (double)frames);

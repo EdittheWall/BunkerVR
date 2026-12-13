@@ -169,6 +169,8 @@ void LoadSettings()
     ReadSwitch(text, "right_eye_shadows=", g_settings.rightEyeShadows);
     ReadSwitch(text, "right_eye_earlier_queries=", g_settings.rightEyeEarlierQueries);
     ReadSwitch(text, "eye_position_drawing=", g_settings.eyePositionForDrawing);
+    ReadSwitch(text, "headset_resolution=", g_settings.headsetResolution);
+    ReadSwitch(text, "dynamic_resolution=", g_settings.dynamicResolution);
     ReadNumber(text, "monitor_smooth=", 0.0f, 1.0f, g_settings.monitorSmooth);
     ReadNumber(text, "monitor_width=", 40.0f, 86.0f, g_settings.monitorWidth);
     ReadSwitch(text, "both_eyes=", g_settings.bothEyes);
@@ -296,6 +298,8 @@ bool SetDrawingSwitchForRun(const char* words)
         { "right_eye_shadows=", &g_settings.rightEyeShadows },
         { "right_eye_no_wait=", &g_settings.rightEyeNoWait },
         { "right_eye_earlier_queries=", &g_settings.rightEyeEarlierQueries },
+        { "headset_resolution=", &g_settings.headsetResolution },
+        { "dynamic_resolution=", &g_settings.dynamicResolution },
     };
     if (words == nullptr) return false;
     for (const DrawingSwitch& entry : switches)
@@ -357,7 +361,7 @@ void SaveSettings()
                           "floor_headset=%s\r\nfloor_other_headset=%s\r\nfloor_other_saved=%d\r\nfloor_other_from_play_area=%.3f\r\nfloor_other_guessed=%d\r\n"
                           "seated_eyes_guessed=%d\r\n"
                           "slot_right=%.3f\r\nslot_down=%.3f\r\nslot_forward=%.3f\r\n"
-                          "move_vignette=%d\r\nhint_size=%d\r\ngraphics_recommended=%d\r\n",
+                          "move_vignette=%d\r\nhint_size=%d\r\ngraphics_recommended=%d\r\nheadset_resolution=%d\r\ndynamic_resolution=%d\r\n",
                           s.worldScale, s.worldScaleCalibrated, s.sizeStep, s.hudDistance, s.hudWidth, s.turnSpeed, s.gameHands ? 1 : 0,
                           s.seated ? 1 : 0, s.heightOffset, s.turnMode, s.snapAngle, s.bigBody ? 1 : 0,
                           s.holsterRight, s.holsterDown, s.holsterForward, s.holsterRadius,
@@ -379,7 +383,8 @@ void SaveSettings()
                           s.floorHeadset, s.floorOtherHeadset, s.floorOtherSaved ? 1 : 0, s.floorOtherFromPlayArea, s.floorOtherGuessed ? 1 : 0,
                           s.seatedEyesGuessed ? 1 : 0,
                           s.slotRight, s.slotDown, s.slotForward,
-                          s.moveVignette, s.hintSize, s.graphicsRecommended ? 1 : 0);
+                          s.moveVignette, s.hintSize, s.graphicsRecommended ? 1 : 0, s.headsetResolution ? 1 : 0,
+                          s.dynamicResolution ? 1 : 0);
     if (length >= (int)sizeof(text)) length = (int)sizeof(text) - 1;
     DWORD written = 0;
     bool wrote = length > 0 && WriteFile(file, text, (DWORD)length, &written, nullptr) && written == (DWORD)length;

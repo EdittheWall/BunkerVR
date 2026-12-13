@@ -32,6 +32,10 @@ bool GlGetWindowSize(int& width, int& height);
 // case that. 0 = the window.
 bool GlGetPictureSize(GLuint framebuffer, int& width, int& height);
 
+// The size of the picture an existing framebuffer (not the window) draws into
+// (its first color attachment). False if `framebuffer` is not one.
+bool GlGetFramebufferSize(GLuint framebuffer, int& width, int& height);
+
 // Timing the graphics card's work: marks put in its stream of work each frame
 // (mark 0 starts a frame), read back some frames later without waiting.
 // GlTimerTakeAverages gives, for each mark, the average milliseconds from it
@@ -41,6 +45,14 @@ bool GlGetPictureSize(GLuint framebuffer, int& width, int& height);
 static const int kGlTimerMarks = 8;
 void GlTimerMark(int mark);
 bool GlTimerTakeAverages(double averages[kGlTimerMarks + 1]);
+// The frames begun so far (each mark 0), and the newest frame read back: the
+// card's time from the world's start (mark 1) to the end of the mod's work
+// (mark 6), and which frame it was (some 8 frames ago). False before any.
+unsigned long long GlTimerFrame();
+bool GlTimerLatestBusy(double& ms, unsigned long long& frame);
+// This frame is not like the others (it waits for the card to finish, to
+// measure it): its busy time is not given by GlTimerLatestBusy.
+void GlTimerFrameNotTypical();
 
 // Creates an empty off-screen picture (texture) of the given size, and a
 // framebuffer that draws into it. Leaves the game's own settings untouched.
@@ -73,6 +85,10 @@ void GlCopy(GLuint sourceFramebuffer, int sourceLeft, int sourceBottom, int sour
 // whole texture, which is `textureWidth` x `textureHeight` pixels.
 void GlCopyToTexture(GLuint sourceFramebuffer, int sourceLeft, int sourceBottom, int sourceRight, int sourceTop,
                      GLuint texture, int textureWidth, int textureHeight);
+
+// The same into a rectangle of the texture (left, bottom, right, top).
+void GlCopyToTextureAt(GLuint sourceFramebuffer, int sourceLeft, int sourceBottom, int sourceRight, int sourceTop,
+                       GLuint texture, int targetLeft, int targetBottom, int targetRight, int targetTop);
 
 // GlCopy and GlCopyToTexture with the game's image correction on the way, as
 // the engine gives the window's picture (CameraPictureCorrection): the colour

@@ -1,0 +1,738 @@
+BunkerVR patch 1
+file script/player/PlayerState_ClimbLedge.hps
+from fac76638ba670513940d9fdf4f62f4f66f2eb2a17dae7cb983bdd9d2ad18db10 13183
+to 0a175239cd4af1b5cd3225a8f2cd1cc486573282401fe5fb0ad18686fcdf491b 46081
+=7
++#include "helpers/helper_player_custom.hps" // BunkerVR: the light while climbing
++#include "custom/helpers/helper_items.hps" // BunkerVR: the held items put away and taken out
++#include "custom/helpers/helper_bunkervr.hps" // BunkerVR: the palms and the head (a ledge climbed by hand)
++#include "custom/helpers/helper_bunkervr_hints.hps" // BunkerVR: the hint on the hand
++#include "custom/helpers/helper_bunkervr_ledge.hps" // BunkerVR: the ledges' edges
+=10
++// BunkerVR: the climb by hand at a ledge (VRUpdate, below). Distances in the game's meters. (The
++// values the body script shares are in helper_bunkervr_ledge.hps: gfBunkerVR_Ledge...)
++const float gfVRLedgeMantleFrom = -0.05f;	// the hands turn from hanging on the edge onto its top (VRShowHandsOnEdge) as the eyes
++const float gfVRLedgeMantleTo = 0.2f;		// come from this far above the edge to this far
++const float gfVRLedgeMaxSpeed = 1.5f;		// the body follows the pulling hand at most this fast (m/s, as the ladder)
++const float gfVRLedgeHeadMost = 0.35f;		// the body is never pulled higher than puts the eyes this far above the edge
++const float gfVRLedgeTopIn = 0.5f;			// standing on the top this far in from the edge (or, with no room there, up to 3 times
++const float gfVRLedgeTopInMore = 0.25f;		// this further in)...
++const float gfVRLedgeTopFloor = 0.3f;		// ...on a floor within this of the edge's height...
++const float gfVRLedgeTopLift = 0.03f;		// ...tried flush with it, then lifted this, then 4 times this (VRTopSpot)
++const float gfVRLedgeTopRetry = 1.0f;		// no room on the top: not tried again for this long (seconds)
++const float gfVRLedgeHangOut = 0.35f;		// caught after a jump: the eyes this far out from the edge's face...
++const float gfVRLedgeClearFrom = 0.3f;		// ...and as far clear of whatever stands out of it where the hands come up (a bridge's splintered
++const float gfVRLedgeClearMost = 0.15f;		// end, a beam), found by rays from this far behind the eyes; moved out for it at most this far
++const float gfVRLedgeSinkMost = 0.5f;		// a hold hanging in the air lowers the body at most this far below where it began
++const float gfVRLedgeOffFloor = 0.05f;		// the body has left the floor once this far above where the climb began
++const float gfVRLedgeUnseenKeep = 0.5f;		// a holding hand whose controller is lost keeps its hold this long (seconds)
++const float gfVRLedgeBlinkOut = 0.1f;		// the blinks: darkening (seconds)...
++const float gfVRLedgeBlinkWait = 0.1f;		// ...dark at most this long before the move...
++const float gfVRLedgeBlinkIn = 0.15f;		// ...and clearing (as the ladder's)
++
+=90
++		mbVRHand = false; // BunkerVR: the game's own climb
++	}
++
++	// BunkerVR: the climb by hand (VRUpdate), set up just before the state is
++	// entered (helper_bunkervr_ledge.hps BunkerVR_LedgeEnter): the edge's ends (0, 1), the
++	// way out of its face (2), the hand that took hold (3: 0 left, 1 right; -1
++	// for a jump caught below the edge) and where on the edge it holds (4).
++	void VRSetupHandClimb()
++	{
++		mvVREdgeA = cScript_GetGlobalArgVector3f(0);
++		mvVREdgeB = cScript_GetGlobalArgVector3f(1);
++		mvVROut = cScript_GetGlobalArgVector3f(2);
++		mlVRStartHand = cScript_GetGlobalArgInt(3);
++		mvVRStartGrip = cScript_GetGlobalArgVector3f(4);
++		mbVRHand = true;
+=6
++		// BunkerVR: a ledge climbed by hand.
++		if(mbVRHand)
++		{
++			VREnter();
++			return;
++		}
++
+=82
++		if(mbVRHand) VRLeave(alNextStateId); // BunkerVR
+=28
++		// BunkerVR: a ledge climbed by hand.
++		if(mbVRHand)
++		{
++			VRUpdate(afTimeStep);
++			return;
++		}
++
+=120
++		// BunkerVR: climbing by hand, nothing else is done (an item used, the
++		// book opened or a jump would leave the ledge in mid-air). The jump (the
++		// right stick pushed up) climbs onto the top (VRClimbByStick).
++		if(mbVRHand)
++		{
++			if(alAction == eAction_Jump) VRClimbByStick();
++			return false;
++		}
++		
+=123
++
++	//------------------------------------------------------------
++
++	/////////////////////////////////////////
++	// BunkerVR: THE CLIMB BY HAND
++	/////////////////////////////////////////
++
++	// In VR a ledge is climbed by hand instead of the game's slide and
++	// animation. The body script enters this state (PlayerBodyHandler.hps
++	// VRUpdateLedges) when an empty hand squeezes at a listed ledge's edge
++	// (helper_bunkervr_ledge.hps), or when a jump falls short below one (the
++	// check the Arena makes for its own climb); VRSetupHandClimb has the data.
++	// - Each hand squeezed at the edge holds it (gfBunkerVR_LedgeGripPress in,
++	//   gfBunkerVR_LedgeGripLetGo out, as the ladder's rungs) and is drawn holding it
++	//   where it took hold.
++	// - The body moves up and down as far as the last hand to take hold is
++	//   pulled the other way, so that hand stays on the edge (its height against
++	//   the camera's, as on the ladder), at most gfVRLedgeMaxSpeed, never below
++	//   the floor the climb began on.
++	// - Once the eyes are gfBunkerVR_LedgeOverHead above the edge with a hand holding,
++	//   or the right stick is pushed up (the jump), a blink, and the player
++	//   stands on the top gfVRLedgeTopIn in from the edge, where the body fits.
++	// - Both hands let go: back to play where a floor is within gfBunkerVR_LedgeDropTo
++	//   below the feet; hanging where there is none (the Arena's rift) until a
++	//   hand takes hold again or the stick climbs. Nothing falls or climbs by
++	//   itself.
++	// A hand whose controller is lost keeps its hold gfVRLedgeUnseenKeep (the
++	// controllers are often lost overhead). The held items are put away, as the
++	// game's own climb puts them away, and taken out again on the top; the
++	// light is off while climbing, as on a ladder.
++
++	void VREnter()
++	{
++		cLuxPlayer@ pPlayer = cLux_GetPlayer();
++		iCharacterBody@ pCharBody = pPlayer.GetCharacterBody();
++		cCamera@ pCam = pPlayer.GetCamera();
++		bool bOnFloor = pCharBody.IsOnGround();
++		mlVRNotes = 0; // (each climb noted from its start to its end)
++
++		pPlayer.ChangeMoveState(eMoveState_Normal);
++		pCharBody.SetGravityActive(false);
++		pCharBody.SetTestCollision(false);
++		pCharBody.SetPhysicsBodyActive(false);
++		pCharBody.StopMovement();
++		pCharBody.ResetClimbing();
++		Player_CancelJump();
++
++		// The held items put away (taken out again in VRLeave), the light off.
++		msVRHeldLeft = Item_GetHeldType(eItemHandlerHand_Left);
++		msVRHeldRight = Item_GetHeldType(eItemHandlerHand_Right);
++		Item_PutAway(eItemHandlerHand_Left);
++		Item_PutAway(eItemHandlerHand_Right);
++		Player_SetCanUseLightSource(false);
++		if(msVRHeldLeft != "" || msVRHeldRight != "")
++			VRLedgeNote("the held items put away: left " + (msVRHeldLeft != "" ? msVRHeldLeft : "none") + ", right " + (msVRHeldRight != "" ? msVRHeldRight : "none"));
++
++		mvVRFeet = pCharBody.GetFeetPosition();
++		mfVRStartFeetY = mvVRFeet.y;
++		mbVRLeftFloor = bOnFloor == false;
++		mfVRLowestY = bOnFloor ? mfVRStartFeetY : mfVRStartFeetY - gfVRLedgeSinkMost;
++		mlVRStage = 0;
++		mfVRSince = 0.0f;
++		mfVRBlinkFor = 0.0f;
++		mbVRBlinkDark = false;
++		mfVRTopRefusedFor = 0.0f;
++		mbVRHadHold = false;
++		mbVRToTop = false;
++		mlVRClimbHand = -1;
++		for(int h = 0; h < 2; ++h)
++		{
++			mvVRHeld[h] = false;
++			mvVRUnseen[h] = 0.0f;
++			mvVRInReach[h] = false;
++			// (A grip squeezed already must open and close again at the edge to take hold.)
++			mvVRSqueezed[h] = cVR_HandSqueeze(h) > gfBunkerVR_LedgeGripPress;
++		}
++		VRShareLedge(true);
++		cVector3f vView = VRViewPos(pCam);
++		cVector3f vEdge = BunkerVR_LedgeNearest(mvVREdgeA, mvVREdgeB, vView, 0.0f);
++		VRLedgeNote("on a ledge " + (mlVRStartHand == 0 || mlVRStartHand == 1 ? "by the " + VRHandName(mlVRStartHand) + " hand" : "by a jump caught below it") +
++					" (the eyes " + int((vView.y - vEdge.y) * 100.0f) + " cm above the edge and " + int(cMath_Vector3Dot(vView - vEdge, mvVROut) * 100.0f) +
++					" cm out from it; " + (bOnFloor ? "standing" : "in the air") + ")");
++		if(mlVRStartHand == 0 || mlVRStartHand == 1)
++		{
++			mvVRSqueezed[mlVRStartHand] = true;
++			// (Not followed after all: as if it let go at once, at the first update.)
++			if(VRTakeHold(mlVRStartHand, mvVRStartGrip, pCam) == false)
++			{
++				VRLedgeNote("the hand that took hold is not followed: it lets go");
++				mbVRHadHold = true;
++			}
++		}
++		else
++		{
++			// Caught after a jump: put hanging below the edge in a blink (VRCatchBlink).
++			mlVRStage = 1;
++		}
++	}
++
++	void VRLeave(int alNextStateId)
++	{
++		VRHandsOffEdge();
++		VRShareLedge(false);
++		if(mbVRBlinkDark)
++		{
++			cLux_GetEffectHandler().FadeIn(gfVRLedgeBlinkIn);
++			mbVRBlinkDark = false;
++		}
++		Player_SetCanUseLightSource(true);
++		// The items put away as the climb began taken out again, back in play (not into a scene or a death).
++		if(alNextStateId == ePlayerState_Normal)
++		{
++			VRTakeOut(msVRHeldLeft);
++			VRTakeOut(msVRHeldRight);
++		}
++		msVRHeldLeft = "";
++		msVRHeldRight = "";
++		mvVRHeld[0] = false;
++		mvVRHeld[1] = false;
++		VRLedgeNote("off the ledge after " + int(mfVRSince * 10.0f + 0.5f) + " tenths of a second (" + (mbVRToTop ? "onto the top" : "into player state " + alNextStateId) + ")");
++		mbVRHand = false;
++	}
++
++	void VRTakeOut(const tString &in asType)
++	{
++		if(asType == "") return;
++		tString sItem = ItemType_GetFirstInInventory(asType);
++		if(sItem != "") Item_TakeOut(sItem);
++		VRLedgeNote("the " + asType + " put away for the climb " + (sItem != "" ? "taken out again" : "NOT taken out: none in the inventory"));
++	}
++
++	void VRUpdate(float afTimeStep)
++	{
++		cLuxPlayer@ pPlayer = cLux_GetPlayer();
++		iCharacterBody@ pCharBody = pPlayer.GetCharacterBody();
++		cCamera@ pCam = pPlayer.GetCamera();
++		if(pCharBody is null || pCam is null || afTimeStep <= 0.0f) return;
++		mfVRSince += afTimeStep;
++		mfVRTopRefusedFor = cMath_Max(mfVRTopRefusedFor - afTimeStep, 0.0f);
++		VRShareLedge(true);
++		if(mlVRStage == 1)
++		{
++			VRCatchBlink(afTimeStep, pCharBody, pCam);
++			return;
++		}
++		if(mlVRStage == 2)
++		{
++			VRTopBlink(afTimeStep, pCharBody);
++			return;
++		}
++		if(cVR_Active() == false)
++		{
++			VRLedgeNote("the headset is off: back to play");
++			pPlayer.ChangeState(ePlayerState_Normal);
++			return;
++		}
++
++		// Each hand: holding on, letting go, taking hold.
++		array<float> vRel = {0.0f, 0.0f};
++		array<bool> vSeen = {false, false};
++		for(int h = 0; h < 2; ++h)
++		{
++			bool bSqueezed = cVR_HandSqueeze(h) > (mvVRSqueezed[h] ? gfBunkerVR_LedgeGripLetGo : gfBunkerVR_LedgeGripPress);
++			bool bFresh = bSqueezed && mvVRSqueezed[h] == false;
++			mvVRSqueezed[h] = bSqueezed;
++			cVector3f vDrawn = cVector3f(0.0f);
++			float fRel = 0.0f;
++			vSeen[h] = VRReadHand(h, pCam, fRel, vDrawn);
++			vRel[h] = fRel;
++			if(mvVRHeld[h])
++			{
++				if(vSeen[h] == false)
++				{
++					mvVRUnseen[h] += afTimeStep;
++					if(mvVRUnseen[h] > gfVRLedgeUnseenKeep) VRLetGo(h, "its controller lost");
++					continue;
++				}
++				mvVRUnseen[h] = 0.0f;
++				if(bSqueezed == false) VRLetGo(h, "the grip opened");
++				continue;
++			}
++			if(vSeen[h] == false) continue;
++			// How near the edge the hand is: as drawn, or the real hand (the drawn one, held back off the face, can stop
++			// short of the edge), whichever is nearer. A light tick as an open hand comes within reach.
++			cVector3f vReachFrom = VRReachPoint(h, vDrawn);
++			float fOff = (vReachFrom - BunkerVR_LedgeNearest(mvVREdgeA, mvVREdgeB, vReachFrom, 0.0f)).Length();
++			bool bInReach = fOff <= gfBunkerVR_LedgeReach;
++			if(bInReach && mvVRInReach[h] == false && bSqueezed == false) VRBuzzHand(h, 0.015f, 0.35f);
++			mvVRInReach[h] = bInReach;
++			if(bSqueezed == false)
++			{
++				// The hint, on the right hand while it holds nothing (shown until learned).
++				if(h == 1) BunkerVR_HintOffer(1, "ledge_climb", vDrawn);
++				continue;
++			}
++			if(bFresh == false) continue;
++			// A fresh squeeze at the edge takes hold.
++			if(bInReach == false)
++			{
++				VRLedgeNote("the " + VRHandName(h) + " grip squeezed " + int(fOff * 100.0f + 0.5f) + " cm from the edge: it holds nothing");
++				continue;
++			}
++			VRTakeHold(h, BunkerVR_LedgeNearest(mvVREdgeA, mvVREdgeB, vReachFrom, gfBunkerVR_LedgeEndMargin), pCam);
++		}
++
++		// The climbing hand let go and the other still holds: that one climbs
++		// on from where the body is now.
++		if(mlVRClimbHand < 0 || mvVRHeld[mlVRClimbHand] == false)
++		{
++			mlVRClimbHand = -1;
++			for(int h = 0; h < 2; ++h)
++			{
++				if(mvVRHeld[h] == false || vSeen[h] == false) continue;
++				mlVRClimbHand = h;
++				mfVRGrabRel = vRel[h];
++				mfVRGrabBodyY = mvVRFeet.y;
++			}
++		}
++
++		// The body where the climbing hand stays where it took hold: never below
++		// mfVRLowestY, nor higher than puts the eyes gfVRLedgeHeadMost above the
++		// edge (a body already there is not pulled down by it), never faster
++		// than gfVRLedgeMaxSpeed. A hand whose controller is lost moves nothing.
++		cVector3f vView = VRViewPos(pCam);
++		cVector3f vEdge = BunkerVR_LedgeNearest(mvVREdgeA, mvVREdgeB, vView, 0.0f);
++		float fMoved = 0.0f;
++		if(mlVRClimbHand >= 0 && vSeen[mlVRClimbHand])
++		{
++			float fWant = mfVRGrabBodyY + mfVRGrabRel - vRel[mlVRClimbHand];
++			float fHighest = mvVRFeet.y + (vEdge.y + gfVRLedgeHeadMost - vView.y);
++			fWant = cMath_Min(fWant, cMath_Max(fHighest, mvVRFeet.y));
++			fWant = cMath_Max(fWant, mfVRLowestY);
++			float fMost = gfVRLedgeMaxSpeed * afTimeStep;
++			fMoved = cMath_Clamp(fWant - mvVRFeet.y, -fMost, fMost);
++			mvVRFeet.y += fMoved;
++			if(mvVRFeet.y > mfVRStartFeetY + gfVRLedgeOffFloor) mbVRLeftFloor = true;
++		}
++		pCharBody.SetFeetPosition(mvVRFeet, false);
++
++		// Over the top: the eyes far enough above the edge, a hand holding.
++		bool bAny = mvVRHeld[0] || mvVRHeld[1];
++		if(bAny && vView.y + fMoved >= vEdge.y + gfBunkerVR_LedgeOverHead && mfVRTopRefusedFor <= 0.0f)
++		{
++			VRBeginTop("pulled up");
++			if(mlVRStage == 2) return;
++		}
++
++		// Both hands let go: back to play near a floor, else hanging.
++		if(bAny == false && mbVRHadHold)
++		{
++			mbVRHadHold = false;
++			if(mbVRLeftFloor == false)
++			{
++				VRLedgeNote("let go before leaving the floor: back to play");
++				pPlayer.ChangeState(ePlayerState_Normal);
++				return;
++			}
++			float fFloorY = 0.0f;
++			if(VRFloorBelow(mvVRFeet, gfBunkerVR_LedgeDropTo, fFloorY))
++			{
++				VRLedgeNote("let go " + int((mvVRFeet.y - fFloorY) * 100.0f + 0.5f) + " cm above a floor: down onto it");
++				pPlayer.ChangeState(ePlayerState_Normal);
++				return;
++			}
++			VRLedgeNote("let go with no floor below: hanging (a hand takes hold again, or the stick climbs)");
++		}
++		VRShowHandsOnEdge();
++	}
++
++	// The right stick pushed up (the game's jump) while holding or hanging:
++	// onto the top in a blink, for those who cannot pull themselves up.
++	void VRClimbByStick()
++	{
++		if(mlVRStage != 0 || mfVRTopRefusedFor > 0.0f) return;
++		VRBeginTop("the stick pushed up");
++	}
++
++	// Onto the top, in a blink (VRTopBlink), if there is a place to stand
++	// there (VRTopSpot); otherwise not tried again for gfVRLedgeTopRetry.
++	void VRBeginTop(const tString &in asWhy)
++	{
++		cLuxPlayer@ pPlayer = cLux_GetPlayer();
++		cVector3f vFeet = cVector3f(0.0f);
++		bool bCrouch = false;
++		if(VRTopSpot(VRViewPos(pPlayer.GetCamera()), pPlayer.GetCharacterBody(), vFeet, bCrouch) == false)
++		{
++			mfVRTopRefusedFor = gfVRLedgeTopRetry;
++			return;
++		}
++		mvVRPlaceFeet = vFeet;
++		mbVRPlaceCrouch = bCrouch;
++		msVRTopWhy = asWhy;
++		mlVRStage = 2;
++		mfVRBlinkFor = 0.0f;
++		cVR_HintUsed("ledge_climb");
++	}
++
++	// Where the player stands on the top: gfVRLedgeTopIn in from the edge's
++	// point nearest the eyes (kept 0.3 m from its ends where it can), on the
++	// top's floor within gfVRLedgeTopFloor of the edge's height, where the
++	// body fits standing, or else crouched (abCrouch); where neither, tried
++	// again gfVRLedgeTopInMore further in, three times. False where none fits.
++	bool VRTopSpot(const cVector3f &in avView, iCharacterBody@ apCharBody, cVector3f &out avFeet, bool &out abCrouch)
++	{
++		avFeet = cVector3f(0.0f);
++		abCrouch = false;
++		if(apCharBody is null) return false;
++		cVector3f vEdge = BunkerVR_LedgeNearest(mvVREdgeA, mvVREdgeB, avView, 0.3f);
++		// (Further in where the first place has no room: a broken bridge's end has the level's blockers by it.)
++		tString sTried = "";
++		for(int k = 0; k < 4; ++k)
++		{
++			float fIn = gfVRLedgeTopIn + gfVRLedgeTopInMore * float(k);
++			cVector3f vSpot = vEdge - mvVROut * fIn;
++			cVector3f vFrom = cVector3f(vSpot.x, vEdge.y + gfVRLedgeTopFloor + 0.05f, vSpot.z);
++			float fHit = 0.0f;
++			cVector3f vNormal = cVector3f(0.0f, 1.0f, 0.0f);
++			if(cLux_GetClosestBody(vFrom, cVector3f_Down, gfVRLedgeTopFloor * 2.0f + 0.05f, fHit, vNormal) is null)
++			{
++				sTried += (k > 0 ? ", " : "") + int(fIn * 100.0f + 0.5f) + " cm in: no floor within " + int(gfVRLedgeTopFloor * 100.0f + 0.5f) + " cm of the edge's height";
++				continue;
++			}
++			// (Lifted a little where it does not fit flush: on a sloping floor, a bridge's ramp, the body's lower edge cuts
++			// into the slope uphill of its middle. Let down onto the floor by its gravity once in play.)
++			float fFloorY = vFrom.y - fHit;
++			cVector3f vPush = cVector3f(0.0f);
++			for(int l = 0; l < 3; ++l)
++			{
++				vSpot.y = fFloorY + gfVRLedgeTopLift * float(l * l) + 0.01f;
++				if(apCharBody.CheckCharacterFits(vSpot, true, 0, vPush))
++				{
++					avFeet = vSpot;
++					return true;
++				}
++				if(apCharBody.CheckCharacterFits(vSpot, true, 1, vPush))
++				{
++					avFeet = vSpot;
++					abCrouch = true;
++					return true;
++				}
++			}
++			sTried += (k > 0 ? ", " : "") + int(fIn * 100.0f + 0.5f) + " cm in: no room to stand or crouch (pushed back " + int(vPush.x * 100.0f) + " " +
++					  int(vPush.y * 100.0f) + " " + int(vPush.z * 100.0f) + " cm)";
++		}
++		VRLedgeNote("not climbed onto the top (" + sTried + ")");
++		return false;
++	}
++
++	// Onto the top: dark, the player stood there (crouched where only that
++	// fits), clearing; back to play.
++	void VRTopBlink(float afTimeStep, iCharacterBody@ apCharBody)
++	{
++		if(mfVRBlinkFor <= 0.0f && mbVRBlinkDark == false)
++		{
++			cLux_GetEffectHandler().FadeOut(gfVRLedgeBlinkOut);
++			mbVRBlinkDark = true;
++		}
++		mfVRBlinkFor += afTimeStep;
++		if(cLux_GetEffectHandler().GetFadeAlpha() < 0.99f && mfVRBlinkFor < gfVRLedgeBlinkOut + gfVRLedgeBlinkWait) return;
++
++		apCharBody.SetFeetPosition(mvVRPlaceFeet, false);
++		if(mbVRPlaceCrouch && Player_GetCrouching() == false) Player_SetCrouching(true, true, true);
++		cLux_GetEffectHandler().FadeIn(gfVRLedgeBlinkIn);
++		mbVRBlinkDark = false;
++		cLux_PlayGuiSoundData("player/foley/default/pose_stand", eSoundEntryType_WorldClean, 1, true);
++		VRLedgeNote("onto the top in a blink (" + msVRTopWhy + "; " + int(mfVRBlinkFor * 1000.0f + 0.5f) + " ms dark; the feet at " +
++					mvVRPlaceFeet.x + " " + mvVRPlaceFeet.y + " " + mvVRPlaceFeet.z + (mbVRPlaceCrouch ? ", crouched: no room to stand" : "") + ")");
++		mbVRToTop = true;
++		cLux_GetPlayer().ChangeState(ePlayerState_Normal);
++	}
++
++	// Caught after a jump: dark, the player put hanging below the edge (the
++	// eyes gfBunkerVR_LedgeHangBelow below it and gfVRLedgeHangOut out from its
++	// face, facing as they face), clearing. Never below a floor. A grip
++	// squeezed through the catch takes hold if it is at the edge (taken as
++	// fresh at the next update).
++	void VRCatchBlink(float afTimeStep, iCharacterBody@ apCharBody, cCamera@ apCam)
++	{
++		if(mfVRBlinkFor <= 0.0f && mbVRBlinkDark == false)
++		{
++			cLux_GetEffectHandler().FadeOut(gfVRLedgeBlinkOut);
++			mbVRBlinkDark = true;
++			cLux_PlayGuiSoundData("player/foley/default/ledge_grab", eSoundEntryType_WorldClean, 1, true);
++		}
++		mfVRBlinkFor += afTimeStep;
++		if(cLux_GetEffectHandler().GetFadeAlpha() < 0.99f && mfVRBlinkFor < gfVRLedgeBlinkOut + gfVRLedgeBlinkWait) return;
++
++		cVector3f vView = VRViewPos(apCam);
++		cVector3f vEdge = BunkerVR_LedgeNearest(mvVREdgeA, mvVREdgeB, vView, 0.3f);
++		cVector3f vWantView = vEdge + mvVROut * gfVRLedgeHangOut - cVector3f(0.0f, gfBunkerVR_LedgeHangBelow, 0.0f);
++		// (Kept gfVRLedgeHangOut clear of whatever fixed stands out of the face where the hands come up to the edge,
++		// moved out for it at most gfVRLedgeClearMost: further, the edge would be out of reach. What stands out at the
++		// eyes' height is only noted: a broken half hanging from a platform's edge can stand 65 cm out there.)
++		float fClear = VRHangClear(vWantView, vEdge.y, false);
++		tString sWhat = msVRClearWhat;
++		float fMore = cMath_Clamp(gfVRLedgeHangOut - fClear, 0.0f, gfVRLedgeClearMost);
++		vWantView = vWantView + mvVROut * fMore;
++		fClear += fMore;
++		float fEyesClear = VRHangClear(vWantView, vEdge.y, true);
++		tString sEyesWhat = msVRClearWhat;
++		msVRClearWhat = sWhat + "; at the eyes " + int(fEyesClear * 100.0f + 0.5f) + " cm clear: " + sEyesWhat;
++		mvVRFeet = apCharBody.GetFeetPosition() + (vWantView - vView);
++		mfVRLowestY = mvVRFeet.y - gfVRLedgeSinkMost;
++		mbVRLeftFloor = true;
++		float fFloorY = 0.0f;
++		if(VRFloorBelow(mvVRFeet + cVector3f(0.0f, 1.0f, 0.0f), 1.0f + gfVRLedgeSinkMost, fFloorY))
++		{
++			mfVRLowestY = cMath_Max(mfVRLowestY, fFloorY);
++			if(fFloorY > mvVRFeet.y)
++			{
++				mvVRFeet.y = fFloorY;
++				mbVRLeftFloor = false;
++			}
++		}
++		mfVRStartFeetY = mvVRFeet.y;
++		apCharBody.SetFeetPosition(mvVRFeet, false);
++		cLux_GetEffectHandler().FadeIn(gfVRLedgeBlinkIn);
++		mbVRBlinkDark = false;
++		mlVRStage = 0;
++		mvVRSqueezed[0] = false;
++		mvVRSqueezed[1] = false;
++		VRLedgeNote("caught below the edge in a blink (" + int(mfVRBlinkFor * 1000.0f + 0.5f) + " ms dark; the body moved " + int((vWantView - vView).Length() * 100.0f + 0.5f) +
++					" cm; the hands' way up " + int(fClear * 100.0f + 0.5f) + " cm clear of the face (the nearest: " + msVRClearWhat + ")" +
++					(fMore > 0.005f ? ", " + int(fMore * 100.0f + 0.5f) + " cm further out for what stands out of it" : "") +
++					(mbVRLeftFloor ? "" : "; stood on the floor below") + ")");
++	}
++
++	// Is there solid floor within afMost below avFeet (from 10 cm above them)? Its height, if so (only what does not
++	// move: never a broken bridge hanging below the edge, BunkerVR_LedgeSolidFloorBelow).
++	bool VRFloorBelow(const cVector3f &in avFeet, float afMost, float &out afFloorY)
++	{
++		return BunkerVR_LedgeSolidFloorBelow(avFeet, afMost, afFloorY);
++	}
++
++	// A hand takes hold of the edge at avGrip: it climbs from here.
++	bool VRTakeHold(int alHand, const cVector3f &in avGrip, cCamera@ apCam)
++	{
++		float fRel = 0.0f;
++		cVector3f vDrawn = cVector3f(0.0f);
++		if(VRReadHand(alHand, apCam, fRel, vDrawn) == false) return false;
++		mvVRHeld[alHand] = true;
++		mvVRUnseen[alHand] = 0.0f;
++		mvVRGrip[alHand] = avGrip;
++		mlVRClimbHand = alHand;
++		mfVRGrabRel = fRel;
++		mfVRGrabBodyY = mvVRFeet.y;
++		VRBuzzHand(alHand, 0.03f, 0.45f);
++		// (The game's own climb's sound for the first hold, a hand on stone after.)
++		cLux_PlayGuiSoundData(mbVRHadHold ? "player/ladder/stone/hand_place" : "player/foley/default/ledge_grab", eSoundEntryType_WorldClean, 1, true);
++		mbVRHadHold = true;
++		VRLedgeNote("the " + VRHandName(alHand) + " hand takes hold " + int((vDrawn - avGrip).Length() * 100.0f + 0.5f) + " cm from where it is drawn");
++		return true;
++	}
++
++	void VRLetGo(int alHand, const tString &in asWhy)
++	{
++		if(mvVRHeld[alHand] == false) return;
++		mvVRHeld[alHand] = false;
++		mvVRUnseen[alHand] = 0.0f;
++		VRLedgeNote("the " + VRHandName(alHand) + " hand lets go (" + asWhy + "); the feet " + int((mvVRFeet.y - mfVRStartFeetY) * 100.0f) +
++					" cm above where they began");
++	}
++
++	// A hand as the mod follows it: drawn (avDrawn, held back off a wall) and
++	// its height as tracked against the camera's (afRel, as the ladder's).
++	// False when its palm is not followed.
++	bool VRReadHand(int alHand, cCamera@ apCam, float &out afRel, cVector3f &out avDrawn)
++	{
++		afRel = 0.0f;
++		avDrawn = cVector3f(0.0f);
++		cMatrixf mtxPalm;
++		float fArmScale;
++		if(apCam is null || BunkerVR_ReadFollowedPalm(alHand, mtxPalm, fArmScale) == false) return false;
++		avDrawn = mtxPalm.GetTranslation();
++		cVector3f vTracked = avDrawn;
++		cVector3f vBack = cScript_GetGlobalVarVector3f(alHand == 0 ? "BunkerVR_HandBack0" : "BunkerVR_HandBack1");
++		if(vBack.Length() < 0.6f) vTracked = vTracked - vBack;
++		afRel = vTracked.y - apCam.GetPosition().y;
++		return true;
++	}
++
++	// Where a hand reaches for the edge from: as drawn (avDrawn), or the real hand (the drawn one less how far it is held
++	// back, "BunkerVR_HandBack0/1"), whichever is nearer the edge.
++	cVector3f VRReachPoint(int alHand, const cVector3f &in avDrawn)
++	{
++		cVector3f vBack = cScript_GetGlobalVarVector3f(alHand == 0 ? "BunkerVR_HandBack0" : "BunkerVR_HandBack1");
++		if(vBack.Length() < 0.001f || vBack.Length() >= 0.6f) return avDrawn;
++		cVector3f vReal = avDrawn - vBack;
++		float fDrawn = (avDrawn - BunkerVR_LedgeNearest(mvVREdgeA, mvVREdgeB, avDrawn, 0.0f)).Length();
++		float fReal = (vReal - BunkerVR_LedgeNearest(mvVREdgeA, mvVREdgeB, vReal, 0.0f)).Length();
++		return fReal < fDrawn ? vReal : avDrawn;
++	}
++
++	// How clear of the face eyes at avView would be: the nearest fixed thing standing out of it below the edge
++	// (afEdgeY), by level rays towards the face from gfVRLedgeClearFrom behind the eyes, at the heights the hands come
++	// up through to the edge (5 and 25 cm under it; abEyes: at the eyes' instead, only for the note). Only what does
++	// not move counts (no mass): anything loose swings aside, and the rays pass it. Negative where something stands out
++	// past the eyes; 1 m where nothing is found.
++	float VRHangClear(const cVector3f &in avView, float afEdgeY, bool abEyes)
++	{
++		float fClear = 1.0f;
++		msVRClearWhat = "nothing within 1 m";
++		float fLength = gfVRLedgeClearFrom + 1.0f;
++		array<float> vUnder;
++		if(abEyes) vUnder.insertLast(gfBunkerVR_LedgeHangBelow);
++		else
++		{
++			vUnder.insertLast(0.05f);
++			vUnder.insertLast(0.25f);
++		}
++		for(uint i = 0; i < vUnder.length(); ++i)
++		{
++			cVector3f vFrom = cVector3f(avView.x, afEdgeY - vUnder[i], avView.z) + mvVROut * gfVRLedgeClearFrom;
++			float fGone = 0.0f;
++			for(int lTry = 0; lTry < 8 && fGone < fLength; ++lTry)
++			{
++				float fHit = 0.0f;
++				cVector3f vNormal = cVector3f(0.0f);
++				iPhysicsBody@ pHit = cLux_GetClosestBody(vFrom - mvVROut * fGone, mvVROut * -1.0f, fLength - fGone, fHit, vNormal);
++				if(pHit is null) break;
++				if(pHit.IsCharacter() == false && pHit.GetMass() <= 0.0f)
++				{
++					float fHere = fGone + fHit - gfVRLedgeClearFrom;
++					if(fHere < fClear)
++					{
++						fClear = fHere;
++						msVRClearWhat = pHit.GetName() + " " + int(vUnder[i] * 100.0f + 0.5f) + " cm under the edge";
++					}
++					break;
++				}
++				fGone += fHit + 0.01f;
++			}
++		}
++		return fClear;
++	}
++
++	// The real eyes in the world, or the camera where the head isn't followed.
++	cVector3f VRViewPos(cCamera@ apCam)
++	{
++		cMatrixf mtxHead;
++		if(apCam is null) return cVector3f(0.0f);
++		if(BunkerVR_ReadRealHead(apCam, mtxHead)) return mtxHead.GetTranslation();
++		return apCam.GetPosition();
++	}
++
++	// The hands that hold the edge, drawn holding it as a person holds a ledge
++	// (Prop_PlayerBody.hps VRLedgeHand...: the open-hand grip, the palm against
++	// the face and the fingers hooked over the corner onto the top, turning
++	// onto the top as the climber comes up over it): which hands hold
++	// ("BunkerVR_LedgeHands", 1 left + 2 right), where on the edge each holds,
++	// the edge's way along and out of its face, and how far the climber has come
++	// up over it (0 hanging, 1 the eyes 20 cm above the edge), with a new
++	// "BunkerVR_LedgeHandStamp" each update.
++	void VRShowHandsOnEdge()
++	{
++		int lHands = (mvVRHeld[0] ? 1 : 0) + (mvVRHeld[1] ? 2 : 0);
++		cVector3f vAlong = mvVREdgeB - mvVREdgeA;
++		if(lHands == 0 || cVR_Active() == false || vAlong.Length() < 0.01f)
++		{
++			VRHandsOffEdge();
++			return;
++		}
++		cVector3f vView = VRViewPos(cLux_GetPlayer().GetCamera());
++		cVector3f vEdge = BunkerVR_LedgeNearest(mvVREdgeA, mvVREdgeB, vView, 0.0f);
++		float fOver = BunkerVR_SmoothStep(gfVRLedgeMantleFrom, gfVRLedgeMantleTo, vView.y - vEdge.y);
++		cScript_SetGlobalVarInt("BunkerVR_LedgeHands", lHands);
++		cScript_SetGlobalVarVector3f("BunkerVR_LedgeHandGrip0", mvVRGrip[0]);
++		cScript_SetGlobalVarVector3f("BunkerVR_LedgeHandGrip1", mvVRGrip[1]);
++		cScript_SetGlobalVarVector3f("BunkerVR_LedgeHandAlong", cMath_Vector3Normalize(vAlong));
++		cScript_SetGlobalVarVector3f("BunkerVR_LedgeHandOut", mvVROut);
++		cScript_SetGlobalVarFloat("BunkerVR_LedgeHandOver", fOver);
++		cScript_SetGlobalVarInt("BunkerVR_LedgeHandStamp", cScript_GetGlobalVarInt("BunkerVR_LedgeHandStamp") + 1);
++		mbVRHandsShown = true;
++	}
++
++	void VRHandsOffEdge()
++	{
++		if(mbVRHandsShown == false) return;
++		mbVRHandsShown = false;
++		cScript_SetGlobalVarInt("BunkerVR_LedgeHands", 0);
++	}
++
++	// The ledge being climbed, for the body script ("BunkerVR_LedgeClimbOn"
++	// and its edge: the view darkened as the eyes go into its face,
++	// PlayerBodyHandler.hps VRLedgeHead).
++	void VRShareLedge(bool abOn)
++	{
++		cScript_SetGlobalVarBool("BunkerVR_LedgeClimbOn", abOn);
++		if(abOn == false) return;
++		cScript_SetGlobalVarVector3f("BunkerVR_LedgeClimbA", mvVREdgeA);
++		cScript_SetGlobalVarVector3f("BunkerVR_LedgeClimbB", mvVREdgeB);
++		cScript_SetGlobalVarVector3f("BunkerVR_LedgeClimbOut", mvVROut);
++		// (And how the climb stands, for the body script's test command 121: the hands holding, 1 left + 2 right, and the stage.)
++		cScript_SetGlobalVarInt("BunkerVR_LedgeClimbHeld", (mvVRHeld[0] ? 1 : 0) + (mvVRHeld[1] ? 2 : 0));
++		cScript_SetGlobalVarInt("BunkerVR_LedgeClimbStage", mlVRStage);
++	}
++
++	// A buzz in a hand's controller (the mod's special roll 7064: which hand,
++	// how long, how strong), as the ladder's.
++	void VRBuzzHand(int alHand, float afSeconds, float afStrength)
++	{
++		cLuxPlayer@ pPlayer = cLux_GetPlayer();
++		cCamera@ pCam = pPlayer !is null ? pPlayer.GetCamera() : null;
++		if(pCam is null) return;
++		float fRealRoll = pCam.GetRoll();
++		cVector3f vRealPos = pCam.GetPosition();
++		pCam.SetPosition(cVector3f(float(alHand), afSeconds, afStrength));
++		pCam.SetRoll(7064.0f);
++		pCam.GetMatrix();
++		pCam.SetPosition(vRealPos);
++		pCam.SetRoll(fRealRoll);
++	}
++
++	tString VRHandName(int alHand)
++	{
++		return alHand == 0 ? "left" : "right";
++	}
++
++	void VRLedgeNote(const tString &in asText)
++	{
++		if(mlVRNotes >= 60) return;
++		mlVRNotes++;
++		Log("BunkerVR ledge: " + asText + "\n");
++	}
+=30
++
++	// BunkerVR: the climb by hand (VRUpdate).
++	[nosave] bool mbVRHand = false;			// this climb is by hand (VRSetupHandClimb), not the game's own
++	[nosave] cVector3f mvVREdgeA;			// the edge's ends, at the top's height
++	[nosave] cVector3f mvVREdgeB;
++	[nosave] cVector3f mvVROut;				// level, out of the face, towards the climber
++	[nosave] int mlVRStartHand = -1;		// the hand that took hold to begin (-1: a jump caught below the edge)
++	[nosave] cVector3f mvVRStartGrip;
++	[nosave] int mlVRStage = 0;				// 0 holding or hanging, 1 the catch's blink, 2 the blink onto the top
++	[nosave] float mfVRSince = 0.0f;		// seconds on the ledge
++	[nosave] float mfVRBlinkFor = 0.0f;
++	[nosave] bool mbVRBlinkDark = false;
++	[nosave] float mfVRTopRefusedFor = 0.0f;	// no room on the top: not tried again until this is 0
++	[nosave] cVector3f mvVRPlaceFeet;		// where the feet go on the top...
++	[nosave] bool mbVRPlaceCrouch = false;	// ...crouched there
++	[nosave] tString msVRTopWhy = "";
++	[nosave] bool mbVRToTop = false;		// left onto the top
++	[nosave] array<bool> mvVRSqueezed = {false, false};	// each grip squeezed at the last update
++	[nosave] array<bool> mvVRHeld = {false, false};		// each hand's hold on the edge (0 left, 1 right)
++	[nosave] array<cVector3f> mvVRGrip = {cVector3f(0.0f), cVector3f(0.0f)};	// where on the edge each hand holds
++	[nosave] array<float> mvVRUnseen = {0.0f, 0.0f};	// how long each holding hand's controller has been lost
++	[nosave] array<bool> mvVRInReach = {false, false};	// each open hand within reach of the edge (ticked as it came)
++	[nosave] tString msVRClearWhat = "";	// what VRHangClear found nearest, for the catch's note
++	[nosave] int mlVRClimbHand = -1;		// the hand the body follows (the last to take hold)
++	[nosave] float mfVRGrabRel = 0.0f;		// its height against the camera's as it took hold...
++	[nosave] float mfVRGrabBodyY = 0.0f;	// ...and the feet's height then
++	[nosave] cVector3f mvVRFeet;			// where the feet are kept
++	[nosave] float mfVRStartFeetY = 0.0f;	// the feet's height as the climb began (or as caught)
++	[nosave] float mfVRLowestY = 0.0f;		// the lowest the feet go
++	[nosave] bool mbVRLeftFloor = false;	// the body has left the floor (or began in the air)
++	[nosave] bool mbVRHadHold = false;		// a hand has held since the last time both let go
++	[nosave] tString msVRHeldLeft = "";		// the item types put away as the climb began
++	[nosave] tString msVRHeldRight = "";
++	[nosave] bool mbVRHandsShown = false;
++	[nosave] int mlVRNotes = 0;
+end

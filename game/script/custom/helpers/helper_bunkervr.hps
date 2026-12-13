@@ -1811,6 +1811,61 @@ cMatrixf BunkerVR_TurnBetween(const cVector3f &in avFrom, const cVector3f &in av
 	return mtxOtherWay;
 }
 
+// BunkerVR: the turn that brings the way avFromA points onto avToA and, about that, avFromB as near onto avToB as it
+// can go. (The same as VRTurnFrame in Prop_PlayerBody.hps.)
+cMatrixf BunkerVR_TurnFrame(const cVector3f &in avFromA, const cVector3f &in avFromB, const cVector3f &in avToA, const cVector3f &in avToB)
+{
+	cMatrixf mtxFirst = BunkerVR_TurnBetween(avFromA, avToA, avFromB);
+	cVector3f vA = cMath_Vector3Normalize(avToA);
+	cVector3f vBNow = cMath_MatrixMul3x3(mtxFirst, avFromB);
+	vBNow = vBNow - vA * cMath_Vector3Dot(vBNow, vA);
+	cVector3f vBWanted = avToB - vA * cMath_Vector3Dot(avToB, vA);
+	if(vBNow.Length() < 0.000001f || vBWanted.Length() < 0.000001f) return mtxFirst;
+	return cMath_MatrixMul(BunkerVR_TurnBetween(vBNow, vBWanted, vA), mtxFirst);
+}
+
+// BunkerVR: a palm (the mod's palm pose, a_mtxPalm) closed round a rod at avGrip, as a hand on a door's pull bar or a
+// wheel's rim is drawn (VRHoldBar in Prop_PlayerBody.hps, the same): the line through its fist (the controller's grip
+// line, (0, 0.87, -0.5) in its own terms) lies along the rod (avBar; given twice as long, the rod is held whichever way
+// round the fist already lies along it), and about the rod it turns with the controller, but no further than afTurnMax
+// (radians) either side of facing in, the way opposite avOut. Without a rod (0 0 0) only the place is set.
+cMatrixf BunkerVR_HoldBar(const cMatrixf &in a_mtxPalm, const cVector3f &in avGrip, const cVector3f &in avBar, const cVector3f &in avOut, float afTurnMax)
+{
+	cMatrixf mtxHeld = a_mtxPalm;
+	if(avBar.Length() > 0.5f)
+	{
+		cVector3f vBar = cMath_Vector3Normalize(avBar);
+		cVector3f vRod = cMath_Vector3Normalize(cMath_MatrixMul3x3(a_mtxPalm, cVector3f(0.0f, 0.866f, -0.5f)));
+		if(avBar.Length() > 1.5f && cMath_Vector3Dot(vBar, vRod) < 0.0f) vBar = vBar * -1.0f;
+		// The way the fist points, square to the rod (the controller's pointing direction with the rod's share taken out).
+		cVector3f vPointNow = cMath_MatrixMul3x3(a_mtxPalm, cVector3f(0.0f, -0.5f, -0.866f));
+		cVector3f vPoint = vPointNow - vBar * cMath_Vector3Dot(vPointNow, vBar);
+		if(vPoint.Length() < 0.05f) vPoint = avOut.Length() > 0.5f ? avOut * -1.0f : cMath_MatrixMul3x3(a_mtxPalm, cVector3f(1.0f, 0.0f, 0.0f));
+		vPoint = vPoint - vBar * cMath_Vector3Dot(vPoint, vBar);
+		if(vPoint.Length() < 0.05f)
+		{
+			mtxHeld.SetTranslation(avGrip);
+			return mtxHeld;
+		}
+		vPoint.Normalize();
+		if(avOut.Length() > 0.5f)
+		{
+			cVector3f vFacing = avOut * -1.0f;
+			vFacing = vFacing - vBar * cMath_Vector3Dot(vFacing, vBar);
+			if(vFacing.Length() > 0.05f)
+			{
+				vFacing.Normalize();
+				float fAngle = cMath_ATan2(cMath_Vector3Dot(vBar, cMath_Vector3Cross(vFacing, vPoint)), cMath_Vector3Dot(vFacing, vPoint));
+				float fKept = cMath_Clamp(fAngle, -afTurnMax, afTurnMax);
+				if(fKept != fAngle) vPoint = vFacing * cMath_Cos(fKept) + cMath_Vector3Cross(vBar, vFacing) * cMath_Sin(fKept);
+			}
+		}
+		mtxHeld = cMath_MatrixMul(BunkerVR_TurnFrame(vRod, vPointNow, vBar, vPoint), a_mtxPalm);
+	}
+	mtxHeld.SetTranslation(avGrip);
+	return mtxHeld;
+}
+
 //------------------------------------------------------------
 
 // BunkerVR: the fit, the hands-on items' shared "bring it to something" move.

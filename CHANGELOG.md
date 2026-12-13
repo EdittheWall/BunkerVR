@@ -1,5 +1,104 @@
 # Changelog
 
+## 2.11 Visual Improvement (14 December 2026)
+
+**Out of early access.** BunkerVR's first full release. Everything below is new since 2.10. To update, run the 2.11
+Setup over your current installation: your saves and settings are kept.
+
+### Added
+
+- **Native per-eye resolution.** Each eye renders at the resolution the OpenXR runtime recommends, with square pixels,
+  and is copied to the headset 1:1. Until now both eyes were cut from one window-sized picture (about 61% of a Rift's
+  recommended vertical resolution). Resolution Scale (Options > Display) now scales the recommended resolution: 100% is
+  what your headset asks for. Expect a higher GPU load at 100%, most on high-resolution headsets.
+- **Dynamic resolution.** On GPU-bound frames the world renders at 93%, 87% or 81% of your Resolution Scale (about 15%
+  fewer pixels per step) and steps back up after 1.5 s of headroom, holding longer after a step-up that had to be
+  undone. CPU-bound frames never trigger it.
+- **Ledge climbing.** Grip a ledge's edge with an empty hand to hang from it and pull yourself up. You climb over in a
+  blink once your eyes are 25 cm above the edge, or on right stick up. A jump that falls short catches you on the edge.
+  Replaces the climbing cutscene at the broken bridges.
+- **Ledge grip pose.** An open-hand hold: palm against the face, fingers curled over the corner, thumb along the face.
+  The palm rolls onto the top as you climb over.
+- **Lockdown wheel fitted by hand.** Line it up with its shaft (within 30°) and push it on (within 7 cm), with no
+  cutscene.
+- **Two-handed wheels.** A second hand can grip any wheel. Rotation follows both hands, ticks and end stops are felt in
+  both controllers, and either hand can let go first.
+- **Wall maps by gaze.** Look at a wall map from the front, within 2.5 m, for 1.5 s to add it to your map. Gripping it
+  still works.
+- **Weapon collision.** The revolver and shotgun collide with walls, floors, fixed furniture and loose objects, slide
+  along surfaces and hold your hand back. A gun resting on a loose object pushes it with your hand's force.
+- **Weapon impacts.** The muzzle presses doors, hatches, lids and drawers like a palm. Swings knock loose objects with
+  mass-scaled force, full below 2 kg and none from 10 kg, with a haptic pulse.
+- **Lighter thumb strike.** Hold the trigger: your thumb plays the game's own flick-and-strike animation with the hand
+  locked to the controller, and the flame catches on the down-stroke (about 0.3 s) with the game's strike sound and a
+  haptic pulse. Release: the lid closes along the same arc.
+- **Flame physics.** Lighter and torch flames follow a damped spring: they trail behind a swing, settle upright and
+  never go out from motion. The lighter's light moves with its flame, and head turns no longer tilt them.
+- **Molotov cloth.** The rag is a simulated chain draped from the bottle's neck in the game's own shape. It swings with
+  the bottle, falls with gravity when tipped, stays outside the glass and carries its fire and light.
+- **Epic Games Store and GOG.** Runs on the game's no-Steam executable, which both releases use, and Setup finds Epic
+  Games Launcher and GOG Galaxy installs and names your launcher in its messages (#3). Not yet confirmed on a player's
+  own Epic or GOG copy: reports are welcome.
+
+### Changed
+
+- **Grenade pins.** Pulled by your left index finger: hook the ring (grip or trigger) and pull along the pin. 2.5 cm of
+  resistance with rising ticks, a release click, out at 5.5 cm (6.4 cm on the gas grenade). Pulling across the pin does
+  not draw it.
+- **Menus and inventory on the trigger.** Press to select; hold and move to drag items and sliders. A press survives up
+  to 2° of hand rotation; held still for more than about 0.5 s it only drags. Grip no longer activates menu items.
+- **Inventory book** centred in your view, with subtitles, hints and opened photos centred on it. The storage box
+  likewise.
+- **The game's options in VR.** Options that conflict with VR are hidden while VR runs (see the table below). Flat play
+  and your saved values are untouched. In VR the game reads Aim Assist as off, Weapon Sway as on, Reduced Camera Motion
+  as off and its crosshair options at their defaults; Film Grain and the game's Dynamic Resolution stay off.
+- **Game hints.** The game's own Hints and Game Pausing Hints are in Options > VR > Accessibility, under Interaction
+  Hints.
+- **Graphics auto-detect** re-applies the headset-recommended settings after it runs.
+- **Medkit audio.** The cork and drinking use the game's own medkit sounds (previously the fuel can's), however fast the
+  cork is pulled.
+- **Fuel tap.** Held like a door handle: your hand closes round the rod and the lever turns 1:1 with your hand around
+  the tap after a 4° dead zone. It lets go on an open hand, 45 cm of separation for 0.2 s, or 0.5 s of lost tracking.
+
+### Fixed
+
+- Fixed bolts, buttons and switches being used, and items taken, through walls and closed doors.
+- Fixed stutter while wrapping a bandage or the medkit's dressing.
+- Fixed a tracking jump (seen on the Rift) lifting the view about 60 cm above the body. Jumps over 20 cm in one frame,
+  faster than 8 m/s, are now absorbed.
+- Fixed the view bouncing on metal gratings: the body follows the head across floor gaps up to 10 cm, never over a real
+  edge.
+- Fixed the game's Aim Assist turning your body and view while aiming.
+- Fixed the left grip on a held grenade switching the chest flashlight instead of taking the pin.
+- Fixed keys and fuses being used the flat way on a squeeze before being pushed in by hand.
+- Fixed a key left half in a lock when leaving a level disabling the use button in the next.
+- Fixed an empty ammo pouch handing out a bullet that wasn't there, which kept the revolver from closing.
+- Fixed a grenade with its pin half drawn being stored at the chest slot or put away with X.
+- Fixed the thrown gas grenade showing its pin again.
+- Fixed grenades thrown by hand not counting in the game's statistics.
+- Fixed the fuel tap's lever misaligning the hand, ignoring pulls and letting go too easily.
+
+### New controls
+
+| Action | Input |
+|---|---|
+| Climb a ledge | Grip the edge and pull down. Over the top 25 cm above the edge, or right stick up |
+| Pull a grenade pin | Left index finger in the ring (grip or trigger), pull along the pin |
+| Light the lighter | Hold the trigger. Release to close it |
+| Fit the lockdown wheel | Hold it to its shaft, lined up, and push |
+| Add a wall map | Look at it from the front for 1.5 s, within 2.5 m |
+
+### The game's options in VR
+
+| Page | Hidden while VR runs |
+|---|---|
+| Game | Simple Interaction Icons, Hide Crosshair; Hints and Game Pausing Hints (in Options > VR > Accessibility) |
+| New Game | Vibration; Hints and Game Pausing Hints |
+| Controls | Everything but Keybindings |
+| Display | Dynamic Resolution, V-Sync, Framerate, Smooth Framerate, Horizontal FOV |
+| Graphics | Auto Detect, Film Grain |
+| Accessibility | Reduced Camera Motion, Video Distortion, input modes; Aim Assist and Weapon Sway |
+
 ## 2.10 Steady Hands (23 November 2026)
 
 Everything below is new since 2.09. To update, run the 2.10 Setup over your current installation: your saves and

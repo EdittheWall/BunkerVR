@@ -165,9 +165,9 @@ bool VrBothEyesInStep();
 // Is the right hand holding the flashlight's cord right now?
 bool VrCordHeld();
 
-// Was the last press in one of the game's menus made with a grip button (a
-// drag) rather than a trigger (a click)?
-bool VrMenuPressWasGrip();
+// Was the last press in one of the game's menus held long enough (the trigger
+// held past a click) that it only drags, and its release uses nothing?
+bool VrMenuPressOnlyDrags();
 
 // Something the game's body script should do now: 1 = draw the gun, 2 = put
 // it away, 3 = open the revolver, 0 = nothing. Asking takes it away.
@@ -204,6 +204,25 @@ void VrLetGoOfReadyItem();
 //   finished as a normal one).
 bool VrStereoCanStart();
 bool VrStereoMidFrame();
+
+// Called by scene.cpp just after the game's world has been drawn for an eye:
+// whether that eye's picture can be taken straight from the engine's own
+// picture (its back buffer, at the headset's resolution: resolution.cpp), and
+// which part of it was drawn in. Otherwise the eye is taken from the window's
+// picture. `only`: the world is drawn once this frame (not once for each
+// eye).
+void VrNoteWorldPicture(void* scene, void* viewport, bool only);
+
+// The headset's own frame time in ms (its refresh: the shortest it has asked
+// for this session), or 0 while VR is not running.
+double VrHeadsetFrameMs();
+
+// The headset's frames missed so far this session (each came more than one and
+// a half of its frame times after the one before), counting up, leaving out
+// those after a frame whose processor work alone took longer than the
+// headset's frame time; and those frames themselves (VrProcessorOverSoFar).
+unsigned long long VrLateFramesSoFar();
+unsigned long long VrProcessorOverSoFar();
 
 // Which way the game's camera is turned now (radians; haveYaw false if not
 // known): told by the camera hook on every use of the player's camera and by
@@ -316,10 +335,6 @@ void VrSetInterfaceInPieces(bool inPlay);
 // The pieces then come nearer, as big to the eye. Stale after 0.25 s.
 void VrSetInterfaceRoom(float distance);
 
-// A point of the interface's picture (fractions across and down) to be put in front while the inventory is open, as
-// the scripts report it each frame (an opened photo; cVR_PanelFocus). Stale after 0.25 s.
-void VrSetPanelFocus(float across, float down);
-
 // Is the left hand waiting for the game's interact button, with the gun or an
 // item ready in the right hand? The scripts then leave that
 // state at once, not after its animations (cVR_OtherHandWaits).
@@ -350,6 +365,11 @@ void VrLeftAtWork();
 // (cVR_LeftAtPump): is the left palm at its fore-end? A left squeeze there
 // takes the pump. Stale after 0.3 s.
 void VrLeftAtPump(bool at);
+
+// The body script has drawn the pin of the grenade in the right hand all the way
+// out with the left hand (cVR_PinOut): the grenade is live, thrown by letting go
+// of the right grip.
+void VrPinOut();
 
 // The shotgun's script says the real left hand holding the pump has come well off the fore-end
 // (cVR_LeftLetsGoOfGun): the left hand lets go of the gun, and closes on nothing until squeezed afresh.

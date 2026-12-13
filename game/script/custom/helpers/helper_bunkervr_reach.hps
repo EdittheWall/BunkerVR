@@ -1,0 +1,61 @@
+// BunkerVR: what stands in the way of the view and of the hands: a line through the level, and the first thing on it
+// that a head or a hand cannot pass. The view darkens when the head goes into one (PlayerBodyHandler.hps
+// VRWallAlong), and a hand does nothing on the far side of one (Prop_PlayerBody.hps VRCanReach): the real hand goes
+// wherever the controller is, through a shut door or a wall as well.
+
+// BunkerVR: whether apBody is one of apEntity's own bodies.
+bool BunkerVR_IsBodyOf(iLuxEntity@ apEntity, iPhysicsBody@ apBody)
+{
+	if(apEntity is null || apBody is null) return false;
+	for(int i = 0; i < apEntity.GetBodyNum(); ++i)
+	{
+		iPhysicsBody@ pBody = apEntity.GetBody(i);
+		if(pBody !is null && pBody.GetID() == apBody.GetID()) return true;
+	}
+	return false;
+}
+
+// BunkerVR: whether a body stands in the way of the view and the hands: a wall, floor or ceiling (no mass), a door or
+// hatch (on a joint), or anything of 20 kg or more. Light loose things (a can, a box, what the hands hold) and bodies
+// (the player's own, the Beast's) do not.
+bool BunkerVR_StopsReach(iPhysicsBody@ apBody)
+{
+	return apBody.IsCharacter() == false && (apBody.GetMass() <= 0.0f || apBody.GetJointNum() > 0 || apBody.GetMass() >= 20.0f);
+}
+
+// BunkerVR: how far along the line from avStart (avDir, at most afLength) the first body in the way stands
+// (BunkerVR_StopsReach), and that body (apStop); -1 for none within afLength, or for one of apTarget's own bodies met
+// first (what a hand is at: its own parts are never in its way). Up to three light things on the way are passed.
+float BunkerVR_StopAlong(const cVector3f &in avStart, const cVector3f &in avDir, float afLength, iLuxEntity@ apTarget, iPhysicsBody@ &out apStop)
+{
+	@apStop = null;
+	float fGone = 0.0f;
+	for(int i = 0; i < 4; ++i)
+	{
+		float fLeft = afLength - fGone;
+		if(fLeft <= 0.0f) return -1.0f;
+		float fHit = 0.0f;
+		cVector3f vNormal = cVector3f(0.0f);
+		iPhysicsBody@ pHit = cLux_GetClosestBody(avStart + avDir * fGone, avDir, fLeft, fHit, vNormal);
+		if(pHit is null) return -1.0f;
+		if(apTarget !is null && BunkerVR_IsBodyOf(apTarget, pHit)) return -1.0f;
+		if(BunkerVR_StopsReach(pHit))
+		{
+			@apStop = pHit;
+			return fGone + fHit;
+		}
+		fGone += fHit + 0.01f;
+	}
+	return -1.0f;
+}
+
+// BunkerVR: whether nothing in the way stands on the line from avFrom to avTo, short of avTo by afShort (apTarget's
+// own bodies aside: BunkerVR_StopAlong).
+bool BunkerVR_LineClear(const cVector3f &in avFrom, const cVector3f &in avTo, float afShort, iLuxEntity@ apTarget)
+{
+	cVector3f vLine = avTo - avFrom;
+	float fLine = vLine.Length();
+	if(fLine <= afShort + 0.001f) return true;
+	iPhysicsBody@ pStop;
+	return BunkerVR_StopAlong(avFrom, vLine * (1.0f / fLine), fLine - afShort, apTarget, pStop) < 0.0f;
+}

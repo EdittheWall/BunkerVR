@@ -5,7 +5,7 @@
 **Amnesia: The Bunker Unofficial VR Port.**
 
 <a href="https://github.com/EdittheWall/BunkerVR/releases/latest"><img src="https://img.shields.io/github/v/release/EdittheWall/BunkerVR?include_prereleases&style=for-the-badge&label=Download&color=8a1c1c" alt="Download the latest release"></a>
-<a href="#where-its-at"><img src="https://img.shields.io/badge/Status-Early%20Access-d08a1e?style=for-the-badge" alt="Status: Early Access"></a>
+<a href="#where-its-at"><img src="https://img.shields.io/badge/Status-Released-2e8b57?style=for-the-badge" alt="Status: Released"></a>
 <a href="https://www.youtube.com/@EditTheWallll"><img src="https://img.shields.io/badge/YouTube-Progress%20videos-c4302b?style=for-the-badge&logo=youtube&logoColor=white" alt="Progress videos on YouTube"></a>
 <a href="https://ko-fi.com/editthewall"><img src="https://img.shields.io/badge/Ko--fi-Support-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
 
@@ -13,8 +13,8 @@
 
 </div>
 
-> [!WARNING]
-> **BunkerVR is an early version and still in active development.** It is completely playable from start to finish, but there is a chance you will run into bugs and glitches. To report any bugs: see [Reporting a bug](#reporting-a-bug).
+> [!NOTE]
+> **BunkerVR is out of early access.** It is completely playable from start to finish. To report any bugs: see [Reporting a bug](#reporting-a-bug).
 
 BunkerVR is a free, unofficial VR port of [Amnesia: The Bunker](https://store.steampowered.com/app/1944430/). All of
 the original game's mechanics are built from the ground up to work well in VR.
@@ -30,7 +30,7 @@ crouch and lean for real, and the Beast sees you at your real height.
 
 ## What you need
 
-- **Amnesia: The Bunker on Steam**, up to date. The mod is made for the current Steam version.
+- **Amnesia: The Bunker on Steam, the Epic Games Store or GOG**, up to date. The mod is made for the current version.
 - **Windows 10 or 11**, 64-bit.
 - **A PC VR headset with motion controllers.**
 
@@ -51,13 +51,13 @@ crouch and lean for real, and the Beast sees you at your real height.
 
 1. Download the **BunkerVR Setup** from the [latest release](https://github.com/EdittheWall/BunkerVR/releases/latest).
 2. Run the Setup and click **Install**.
-3. Start the game normally on Steam.
+3. Start the game as you normally do.
 
 Windows may show "Windows protected your PC". Click **More info**, then **Run anyway** and continue.
 
 To update BunkerVR, run the newest BunkerVR Setup. To uninstall, remove BunkerVR in Windows' **Installed apps**.
 
-If Steam updates the game, or you use **Verify integrity of game files**, run BunkerVR Setup again. Both put the
+If the game updates, or you verify or repair its files in your launcher, run BunkerVR Setup again. Both put the
 game's original files back, and BunkerVR will tell you when it needs this.
 
 ## Playing
@@ -81,7 +81,7 @@ Everything else is done with your hands, and small hints show you how the first 
 - Physical crouching, leaning and room-scale movement
 - Real-height stealth: enemies see where your head really is, and fast steps make noise
 - Body holsters for the revolver, ammo, shotgun, flashlight and one extra item
-- Hand-over-hand ladder climbing
+- Hand-over-hand ladder and ledge climbing
 
 **Weapons**
 - Revolver with manual reloading: flick the cylinder open, shake out the casings, load each round by hand
@@ -108,7 +108,7 @@ Everything else is done with your hands, and small hints show you how the first 
 
 ## Where it's at
 
-Still being worked on:
+Coming next:
 
 - Shotgun ammo checking
 - Fuel barrel polish and sounds

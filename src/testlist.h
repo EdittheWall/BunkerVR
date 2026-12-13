@@ -16,7 +16,8 @@
 // "Where to go", any of these, separated by spaces:
 //     map=trenches.hpm   the level
 //     start=Start_Gate   the start spot in it (its .hpm_Area file names them)
-//     give=Gun,Lighter   items to carry (config\Inventory.cfg names them)
+//     give=Gun,Lighter   items to carry (config\Inventory.cfg names them); Notes
+//                        and Photos put every note and photo in the journal
 //     spawn=wooden_door.ent,...   things made ahead of you when you get there
 //     do=44              a button of the Testing or Beast page (its number in vrmenu.h)
 //     opening            play the level's own opening (otherwise it is skipped)

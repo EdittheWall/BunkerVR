@@ -1,12 +1,16 @@
 BunkerVR patch 1
 file script/custom/player/PlayerState_UsingWeapon_Aim_Base.hps
 from 197937e3b82d463f97aaaf6feba0107fbfa3f02cdc390bc407a3aa0723e2004d 34310
-to 98f5b2efc65325f66dbf6ba1c29cdb046ae78c2fa2583219babfe2e367625b52 36770
+to 6f36665f8c97442460b3db1d74a3856d51edf53376fab6fb007f3074a160d4d1 37198
 =15
 +// BunkerVR: how fast the lamp is taken out and put away with a gun out, when
 +// the VR mod asks (see _Global_VRToggleLantern).
 +const float gfVRLanternAnimSpeed = 3.0f;
-=482
+=63
+-2
++		mbWeaponSwayActive = (cVR_Running() ? true : pConfig.GetBool("Accessibility", "WeaponSway", true)); // BunkerVR: the game's default while VR runs (its row is left out in VR)
++		mbReduceCameraMotion = (cVR_Running() ? false : pConfig.GetBool("Accessibility", "ReduceCameraMotion", false)); // BunkerVR: off while VR runs (the VR menu's comfort settings do its job; its row is left out in VR)
+=417
 +				mfVRLanternAnimSpeed = 1.0f; // BunkerVR
 =19
 +				mfVRLanternAnimSpeed = 1.0f; // BunkerVR
@@ -19,7 +23,9 @@ to 98f5b2efc65325f66dbf6ba1c29cdb046ae78c2fa2583219babfe2e367625b52 36770
 +			// interact button, as the other items' states leave, with the
 +			// lowering playing on behind it; see PlayerState_UsingItem_Base.hps.)
 +			if (lState == -1 || cVR_OtherHandWaits())
-=65
+=47
++		cScript_SetGlobalVarFloat("BunkerVR_GunShotTime", float(cEngine_GetGameTime())); // BunkerVR: the gun's place in the hand is not measured through its recoil (Prop_PlayerBody.hps VRMeasureGunBarrel)
+=18
 -1
 +			// BunkerVR: in the headset the shotgun's dry click comes from its own
 +			// script, cut short before the pump rack this sound includes

@@ -13,6 +13,7 @@
 #include "log.h"
 #include "pattern.h"
 #include "player_build.h"
+#include "resolution.h"
 #include "scene.h"
 #include "settings.h"
 #include "vr.h"
@@ -944,6 +945,7 @@ void SceneLogTimings()
             "the mod's end of frame %s | until the next frame %s | the whole frame %s.",
             spans[0], spans[1], spans[2], spans[3], spans[4], spans[5], spans[6], spans[kGlTimerMarks]);
     }
+    ResolutionDynamicLog();
 }
 
 static void HookedRenderViewport(void* scene, void* viewport, float frameTime, int flags)
@@ -979,6 +981,7 @@ static void HookedRenderViewport(void* scene, void* viewport, float frameTime, i
     // (Timing marks 1 to 4 for the graphics card: see GlTimerMark and the
     // log every ten seconds. 0, 5 and 6 are made in vr.cpp.)
     GlTimerMark(1);
+    if (toTheEnd) GlTimerFrameNotTypical(); // (the card waited for at each step: no guide to the dynamic resolution)
     if (toTheEnd) glFinish();
     double started = NowMs();
 
@@ -1003,12 +1006,17 @@ static void HookedRenderViewport(void* scene, void* viewport, float frameTime, i
     bool eyePosition = GetSettings().eyePositionForDrawing && VrGetFrameSerial() != 0;
     if (stereo || eyePosition) CameraForceRebuild(camera);
     if (eyePosition) CameraUseEyePosition(camera, true);
+    // How much of the engine's picture the world is drawn in this frame (both
+    // eyes the same): the dynamic resolution (resolution.cpp).
+    ResolutionDynamicUpdate(VrHeadsetFrameMs(), VrLateFramesSoFar(), VrProcessorOverSoFar());
+    ResolutionDynamicApply(scene, viewport);
     EngineTimeEye(1); // the engine's parts are timed per eye too
     SetDrawingEye(1); // its occlusion answers are noted for the right eye
     g_realRenderViewport(scene, viewport, frameTime, stereo ? (flags & ~kPartInterface) : flags);
     SetDrawingEye(0);
     EngineTimeEye(0);
     if (eyePosition) CameraUseEyePosition(camera, false);
+    VrNoteWorldPicture(scene, viewport, !stereo); // where the (left) eye's picture can be taken from
 
     GlTimerMark(2);
     double handedOver = NowMs();
@@ -1069,6 +1077,7 @@ static void HookedRenderViewport(void* scene, void* viewport, float frameTime, i
     RightEyeShadowsOut();
     RightEyeAnswersOut();
     if (eyePosition) CameraUseEyePosition(camera, false);
+    VrNoteWorldPicture(scene, viewport, false); // and the right eye's, when the frame is over
     GlTimerMark(4);
     double leftDone = g_worldEndedMs; // (the left eye's world was done then: all since is the rest of the drawing)
     g_worldEndedMs = NowMs();

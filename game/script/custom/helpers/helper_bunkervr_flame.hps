@@ -1,0 +1,112 @@
+// BunkerVR: a flame that follows the hand. A held thing's flame (the lighter's, the torch's, the flare's) leans as a
+// real one does when the thing is moved: it trails behind the way it is swung (the air it moves through bends it back)
+// and rises again when the thing is still, swaying a little as it settles; it never goes out from being swung (a flame
+// that dies when moved is tedious to play with). Kept by the thing's own script, one per flame, fed every update with
+// where the flame's foot (its wick) is in the world; the flame is then drawn, and its light placed, along mvLean.
+// Its numbers are the same at any update rate (each update is cut into steps of at most gfBunkerVR_FlameStepMost).
+
+#include "custom/helpers/helper_bunkervr_maths.hps"
+
+//------------------------------------------------------------
+
+const float gfBunkerVR_FlameDrag = 0.55f;		// the flame trails this far per m/s of its foot's speed (the tilt's tangent: 29 degrees at 1 m/s)...
+const float gfBunkerVR_FlameMostTilt = 1.2f;		// ...at most this far from upright (radians, 69 degrees)
+const float gfBunkerVR_FlameStiff = 160.0f;		// its spring back to where the air holds it (1/s^2: about 2 swings a second)...
+const float gfBunkerVR_FlameDamp = 11.0f;		// ...and how quickly that dies away (1/s: a little sway as it settles)
+const float gfBunkerVR_FlameSpeedTau = 0.05f;		// the foot's speed is smoothed over this long (seconds)
+const float gfBunkerVR_FlameJump = 6.0f;		// a foot moving faster than this (m/s) has jumped (a snap turn, the view moved): no wind from it
+const float gfBunkerVR_FlameStepMost = 0.008f;		// the spring is stepped at most this long at a time (seconds)
+
+class cBunkerVR_Flame
+{
+	cVector3f mvLean = cVector3f(0.0f, 1.0f, 0.0f);	// which way the flame points from its foot (the world's, of length 1)
+	cVector3f mvLeanSpeed = cVector3f(0.0f, 0.0f, 0.0f);	// how fast that turns
+	cVector3f mvFootWas = cVector3f(0.0f, 0.0f, 0.0f);	// where its foot was at the last update
+	cVector3f mvFootSpeed = cVector3f(0.0f, 0.0f, 0.0f);	// the foot's speed (m/s), smoothed
+	float mfAge = 0.0f;					// how long it has been followed (seconds)
+	float mfDrag = gfBunkerVR_FlameDrag;			// its own numbers (a bigger flame trails less and swings slower)
+	float mfStiff = gfBunkerVR_FlameStiff;
+	float mfDamp = gfBunkerVR_FlameDamp;
+	bool mbKnown = false;
+
+	// Back upright and still (a flame lit again, a thing taken out).
+	void Reset()
+	{
+		mbKnown = false;
+		mvLean = cVector3f(0.0f, 1.0f, 0.0f);
+		mvLeanSpeed = cVector3f(0.0f, 0.0f, 0.0f);
+		mvFootSpeed = cVector3f(0.0f, 0.0f, 0.0f);
+	}
+
+	// How fast its foot moves (m/s, smoothed).
+	float Speed()
+	{
+		return mvFootSpeed.Length();
+	}
+
+	// How far it leans from upright (radians).
+	float Tilt()
+	{
+		float fSide = cMath_Sqrt(mvLean.x * mvLean.x + mvLean.z * mvLean.z);
+		return cMath_ATan2(fSide, mvLean.y);
+	}
+
+	// Where the air holds it for a foot moving at avSpeed: up, bent back along the way it moves, at most
+	// gfBunkerVR_FlameMostTilt from upright.
+	cVector3f Wanted(const cVector3f &in avSpeed)
+	{
+		cVector3f vBack = avSpeed * -mfDrag;
+		vBack.y = vBack.y * 0.5f; // (moved up or down it stretches or squats more than it bends)
+		cVector3f vWant = cVector3f(vBack.x, 1.0f + vBack.y, vBack.z);
+		if(vWant.y < 0.2f) vWant.y = 0.2f;
+		float fSide = cMath_Sqrt(vWant.x * vWant.x + vWant.z * vWant.z);
+		float fMost = cMath_Tan(gfBunkerVR_FlameMostTilt) * vWant.y;
+		if(fSide > fMost && fSide > 0.0001f)
+		{
+			vWant.x = vWant.x * fMost / fSide;
+			vWant.z = vWant.z * fMost / fSide;
+		}
+		return cMath_Vector3Normalize(vWant);
+	}
+
+	// The flame's foot is at avFoot now, afTimeStep after the last update.
+	void Update(const cVector3f &in avFoot, float afTimeStep)
+	{
+		if(afTimeStep <= 0.0f) return;
+		mfAge += afTimeStep;
+		if(mbKnown == false)
+		{
+			mbKnown = true;
+			mvFootWas = avFoot;
+			return;
+		}
+		cVector3f vSpeed = (avFoot - mvFootWas) * (1.0f / afTimeStep);
+		mvFootWas = avFoot;
+		if(vSpeed.Length() > gfBunkerVR_FlameJump) vSpeed = mvFootSpeed; // (jumped: as it was)
+		mvFootSpeed = mvFootSpeed + (vSpeed - mvFootSpeed) * BunkerVR_EaseShare(afTimeStep, gfBunkerVR_FlameSpeedTau);
+		cVector3f vWant = Wanted(mvFootSpeed);
+
+		int lSteps = int(afTimeStep / gfBunkerVR_FlameStepMost) + 1;
+		if(lSteps > 20) lSteps = 20;
+		float fStep = afTimeStep / float(lSteps);
+		for(int i = 0; i < lSteps; ++i)
+		{
+			cVector3f vPull = (vWant - mvLean) * mfStiff - mvLeanSpeed * mfDamp;
+			mvLeanSpeed = mvLeanSpeed + vPull * fStep;
+			mvLean = mvLean + mvLeanSpeed * fStep;
+		}
+		if(mvLean.y < 0.1f) mvLean.y = 0.1f; // (never hanging down)
+		mvLean = cMath_Vector3Normalize(mvLean);
+	}
+
+	// The roll (radians, about the view's own forward) that leans a flame drawn facing the eyes (a billboard turned as
+	// the camera is) the way it points: its lean seen from the eyes, as cMath_MatrixRotateZ takes it.
+	float RollSeenFrom(cCamera@ apCam)
+	{
+		if(apCam is null) return 0.0f;
+		float fRight = cMath_Vector3Dot(mvLean, apCam.GetRight());
+		float fUp = cMath_Vector3Dot(mvLean, apCam.GetUp());
+		if(cMath_Abs(fRight) < 0.0001f && cMath_Abs(fUp) < 0.0001f) return 0.0f;
+		return -cMath_ATan2(fRight, fUp);
+	}
+}
